@@ -117,7 +117,8 @@ def test_daily_cli_live_agent_debate_defaults_to_safe_timeout_mode():
     ])
 
     assert args.agent_debate_mode == "graph-live-safe"
-    assert args.agent_debate_timeout_seconds == 300
+    assert args.agent_debate_timeout_seconds == 1800
+    assert args.agent_finalization_grace_seconds == 900
 
 
 def test_daily_cli_agent_debate_config_overrides_support_kimi_coding():

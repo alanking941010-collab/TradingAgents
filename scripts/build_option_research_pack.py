@@ -121,8 +121,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--agent-debate-timeout-seconds",
         type=float,
-        default=300,
+        default=1800,
         help="Wall-clock timeout for --agent-debate-mode graph-live-safe.",
+    )
+    parser.add_argument(
+        "--agent-finalization-grace-seconds",
+        type=float,
+        default=900,
+        help=(
+            "Extra bounded wait after timeout when all required live-graph sections "
+            "are checkpointed, allowing graph finalization to return a true success."
+        ),
     )
     parser.add_argument("--output-dir", default=None, help="Artifact directory; defaults to TRADINGAGENTS_OPTIONS_RESEARCH_PACKS_OUTPUT_DIR or TRADINGAGENTS_OPTIONS_OUTPUT_ROOT/research_packs")
     parser.add_argument(
@@ -195,6 +204,11 @@ def main(argv: list[str] | None = None) -> int:
                     else None
                 ),
                 timeout_fallback=args.agent_debate_mode == "graph-live-safe",
+                finalization_grace_seconds=(
+                    args.agent_finalization_grace_seconds
+                    if args.agent_debate_mode == "graph-live-safe"
+                    else None
+                ),
                 checkpoint_dir=output_dir / "agent_debate_checkpoints",
             )(pack),
         )

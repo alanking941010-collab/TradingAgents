@@ -260,8 +260,30 @@ def _subprocess_target(result_queue, fn: Callable[[], Any]) -> None:
         )
 
 
-def _run_in_subprocess_with_timeout(fn: Callable[[], Any], timeout_seconds: float | int | None) -> Any:
-    """Run ``fn`` in an isolated process and terminate it on timeout."""
+def _subprocess_result(result_queue) -> Any:
+    try:
+        payload = result_queue.get_nowait()
+    except queue.Empty as exc:
+        raise RuntimeError("live graph worker exited without returning a result") from exc
+    if payload.get("ok"):
+        return payload.get("result")
+    raise RuntimeError(f"{payload.get('error_type')}: {payload.get('error_message')}")
+
+
+def _run_in_subprocess_with_timeout(
+    fn: Callable[[], Any],
+    timeout_seconds: float | int | None,
+    *,
+    completion_probe: Callable[[], dict[str, Any]] | None = None,
+    finalization_grace_seconds: float | int | None = None,
+) -> Any:
+    """Run ``fn`` in an isolated process and terminate it on timeout.
+
+    If the hard timeout is reached after a complete checkpoint has already been
+    written, optionally wait a short finalization grace window so LangGraph can
+    return normally. This preserves a true ``success`` result when only the
+    graph's return/finalization path is slow, while still bounding hung workers.
+    """
     if timeout_seconds is None or timeout_seconds <= 0:
         return fn()
     ctx = mp.get_context("fork")
@@ -270,19 +292,24 @@ def _run_in_subprocess_with_timeout(fn: Callable[[], Any], timeout_seconds: floa
     process.start()
     process.join(float(timeout_seconds))
     if process.is_alive():
+        grace_seconds = float(finalization_grace_seconds or 0)
+        complete_checkpoint = False
+        if grace_seconds > 0 and completion_probe is not None:
+            try:
+                complete_checkpoint = bool(completion_probe().get("complete"))
+            except Exception:  # noqa: BLE001 - timeout handling must stay best-effort
+                complete_checkpoint = False
+        if complete_checkpoint:
+            process.join(grace_seconds)
+            if not process.is_alive():
+                return _subprocess_result(result_queue)
         process.terminate()
         process.join(2)
         if process.is_alive():
             process.kill()
             process.join(2)
         raise AgentDebateTimeoutError(_timeout_message(timeout_seconds))
-    try:
-        payload = result_queue.get_nowait()
-    except queue.Empty as exc:
-        raise RuntimeError("live graph worker exited without returning a result") from exc
-    if payload.get("ok"):
-        return payload.get("result")
-    raise RuntimeError(f"{payload.get('error_type')}: {payload.get('error_message')}")
+    return _subprocess_result(result_queue)
 
 
 def _run_streaming_graph_with_checkpoints(
@@ -506,6 +533,7 @@ def build_live_agent_debate_provider(
     config_overrides: dict[str, Any] | None = None,
     timeout_seconds: float | int | None = None,
     timeout_fallback: bool = False,
+    finalization_grace_seconds: float | int | None = None,
     graph_runner: GraphRunner | None = None,
     checkpoint_dir: str | Path | None = None,
 ) -> AgentDebateProvider:
@@ -537,19 +565,29 @@ def build_live_agent_debate_provider(
                 checkpoint_dir=checkpoint_dir,
             )
 
+        def _load_checkpoint() -> dict[str, Any]:
+            return load_agent_debate_checkpoint(
+                checkpoint_dir,
+                symbol=pack.get("product"),
+                trade_date=pack.get("trade_date"),
+            )
+
         try:
-            if timeout_fallback and timeout_seconds and graph_runner is None:
-                result = _run_in_subprocess_with_timeout(_run, timeout_seconds)
+            if timeout_fallback and timeout_seconds and (
+                graph_runner is None or finalization_grace_seconds
+            ):
+                result = _run_in_subprocess_with_timeout(
+                    _run,
+                    timeout_seconds,
+                    completion_probe=_load_checkpoint,
+                    finalization_grace_seconds=finalization_grace_seconds,
+                )
             else:
                 result = _run_with_timeout(_run, timeout_seconds)
         except AgentDebateTimeoutError as exc:
             if not timeout_fallback:
                 raise
-            partial_checkpoint = load_agent_debate_checkpoint(
-                checkpoint_dir,
-                symbol=pack.get("product"),
-                trade_date=pack.get("trade_date"),
-            )
+            partial_checkpoint = _load_checkpoint()
             if partial_checkpoint.get("complete"):
                 return _checkpoint_complete_debate(
                     partial_checkpoint=partial_checkpoint,
@@ -581,11 +619,7 @@ def build_live_agent_debate_provider(
         except Exception as exc:
             if not timeout_fallback:
                 raise
-            partial_checkpoint = load_agent_debate_checkpoint(
-                checkpoint_dir,
-                symbol=pack.get("product"),
-                trade_date=pack.get("trade_date"),
-            )
+            partial_checkpoint = _load_checkpoint()
             if partial_checkpoint.get("complete"):
                 return _checkpoint_complete_debate(
                     partial_checkpoint=partial_checkpoint,
