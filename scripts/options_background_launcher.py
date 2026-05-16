@@ -47,6 +47,7 @@ def build_background_launch_plan(
     output_dir: str | Path,
     run_name: str = "options_live_graph",
     workdir: str | Path | None = None,
+    env_file: str | Path | None = None,
 ) -> dict[str, Any]:
     """Write a standalone background-run script and return launch metadata.
 
@@ -63,13 +64,25 @@ def build_background_launch_plan(
 
     cmd = _ensure_stdout_summary_json(_ensure_output_dir(command, resolved_output_dir))
     command_line = _shell_join(cmd)
+    resolved_env_file = Path(env_file).expanduser().resolve() if env_file is not None else None
+    env_lines = ""
+    if resolved_env_file is not None:
+        env_lines = f"""if [[ -f {shlex.quote(str(resolved_env_file))} ]]; then
+  set -a
+  source {shlex.quote(str(resolved_env_file))}
+  set +a
+else
+  echo "ENV_FILE_NOT_FOUND={resolved_env_file}" >&2
+  exit 2
+fi
+"""
 
     script = f"""#!/usr/bin/env bash
 set -euo pipefail
 OUTDIR={shlex.quote(str(resolved_output_dir))}
 mkdir -p "$OUTDIR"
 cd {shlex.quote(str(cwd))}
-{{
+{env_lines}{{
   date "+%Y-%m-%d %H:%M:%S %Z"
   echo "RUN_NAME={run_name}"
   echo "WORKDIR={cwd}"
@@ -91,6 +104,7 @@ cd {shlex.quote(str(cwd))}
         "output_dir": str(resolved_output_dir),
         "script_path": str(script_path),
         "run_log": str(run_log),
+        "env_file": str(resolved_env_file) if resolved_env_file is not None else None,
         "command": cmd,
         "hermes_terminal_args": {
             "command": f"bash {shlex.quote(str(script_path))}",
@@ -123,6 +137,11 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--run-name", default="options_live_graph", help="Script basename and run label.")
     parser.add_argument("--workdir", default=str(REPO_ROOT), help="Working directory for the generated script.")
     parser.add_argument(
+        "--env-file",
+        default=None,
+        help="Optional env file to source inside the generated wrapper without printing secret values.",
+    )
+    parser.add_argument(
         "command_args",
         nargs=argparse.REMAINDER,
         help="Arguments after -- are passed to the selected options research-pack CLI.",
@@ -147,6 +166,7 @@ def main(argv: list[str] | None = None) -> int:
         output_dir=output_dir,
         run_name=args.run_name,
         workdir=args.workdir,
+        env_file=args.env_file,
     )
     print(json.dumps(plan, ensure_ascii=False, indent=2, default=str))
     return 0

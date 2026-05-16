@@ -73,6 +73,37 @@ def test_background_launcher_wraps_single_symbol_live_debate_command(tmp_path: P
     assert "--output-dir" in script
 
 
+def test_background_launcher_can_source_env_file_without_printing_secrets(tmp_path: Path):
+    from scripts.options_background_launcher import build_background_launch_plan
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("KIMI_API_KEY=sk-secret-should-not-appear\n", encoding="utf-8")
+
+    plan = build_background_launch_plan(
+        command=[
+            ".venv/bin/python",
+            "scripts/build_options_research_pack_daily.py",
+            "--symbol",
+            "CU",
+            "--with-agent-debate",
+            "--agent-llm-provider",
+            "kimi-coding",
+        ],
+        output_dir=tmp_path / "env_bg",
+        run_name="env_bg",
+        env_file=env_file,
+    )
+
+    script = Path(plan["script_path"]).read_text(encoding="utf-8")
+    serialized_plan = json.dumps(plan, ensure_ascii=False)
+    assert "set -a" in script
+    assert f"source {shlex.quote(str(env_file))}" in script
+    assert "set +a" in script
+    assert plan["env_file"] == str(env_file)
+    assert "sk-secret-should-not-appear" not in script
+    assert "sk-secret-should-not-appear" not in serialized_plan
+
+
 def test_background_launcher_cli_prints_json_plan_without_starting_process(tmp_path: Path):
     from scripts.options_cli_common import run_subprocess_checked
 
