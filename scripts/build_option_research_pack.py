@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -133,6 +134,28 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "are checkpointed, allowing graph finalization to return a true success."
         ),
     )
+    parser.add_argument(
+        "--agent-connection-retry-attempts",
+        type=int,
+        default=3,
+        help="Retry retryable live-graph API connection errors this many primary-provider attempts before fallback.",
+    )
+    parser.add_argument(
+        "--agent-connection-retry-delay-seconds",
+        type=float,
+        default=5,
+        help="Delay between retryable live-graph API connection retries.",
+    )
+    parser.add_argument(
+        "--agent-fallback-preset",
+        choices=["none", "main"],
+        default="none",
+        help="Optional fallback model preset after primary connection retries fail. 'main' defaults to openai/gpt-5.5; env/explicit flags may override.",
+    )
+    parser.add_argument("--agent-fallback-llm-provider", default=None, help="Optional fallback llm_provider after primary connection retries fail.")
+    parser.add_argument("--agent-fallback-deep-model", default=None, help="Optional fallback deep_think_llm model.")
+    parser.add_argument("--agent-fallback-quick-model", default=None, help="Optional fallback quick_think_llm model.")
+    parser.add_argument("--agent-fallback-backend-url", default=None, help="Optional fallback backend_url; do not include API keys.")
     parser.add_argument("--output-dir", default=None, help="Artifact directory; defaults to TRADINGAGENTS_OPTIONS_RESEARCH_PACKS_OUTPUT_DIR or TRADINGAGENTS_OPTIONS_OUTPUT_ROOT/research_packs")
     parser.add_argument(
         "--stdout",
@@ -157,6 +180,43 @@ def _agent_debate_config_overrides(args: argparse.Namespace) -> dict:
         overrides["quick_think_llm"] = args.agent_quick_model
     if args.agent_backend_url:
         overrides["backend_url"] = args.agent_backend_url
+    return overrides
+
+
+def _agent_debate_fallback_config_overrides(args: argparse.Namespace) -> dict | None:
+    """Build optional fallback config overrides without exposing secrets."""
+    explicit = any(
+        getattr(args, name) is not None
+        for name in (
+            "agent_fallback_llm_provider",
+            "agent_fallback_deep_model",
+            "agent_fallback_quick_model",
+            "agent_fallback_backend_url",
+        )
+    )
+    if args.agent_fallback_preset == "none" and not explicit:
+        return None
+
+    if args.agent_fallback_preset == "main":
+        overrides = {
+            "llm_provider": os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_LLM_PROVIDER", "openai"),
+            "deep_think_llm": os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_DEEP_MODEL", "gpt-5.5"),
+            "quick_think_llm": os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_QUICK_MODEL", "gpt-5.5"),
+        }
+        env_backend = os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_BACKEND_URL")
+        if env_backend:
+            overrides["backend_url"] = env_backend
+    else:
+        overrides = {"output_language": "Chinese"}
+
+    if args.agent_fallback_llm_provider:
+        overrides["llm_provider"] = args.agent_fallback_llm_provider
+    if args.agent_fallback_deep_model:
+        overrides["deep_think_llm"] = args.agent_fallback_deep_model
+    if args.agent_fallback_quick_model:
+        overrides["quick_think_llm"] = args.agent_fallback_quick_model
+    if args.agent_fallback_backend_url:
+        overrides["backend_url"] = args.agent_fallback_backend_url
     return overrides
 
 
@@ -198,6 +258,7 @@ def main(argv: list[str] | None = None) -> int:
             build_live_agent_debate_provider(
                 selected_analysts=args.agent_analysts,
                 config_overrides=_agent_debate_config_overrides(args),
+                fallback_config_overrides=_agent_debate_fallback_config_overrides(args),
                 timeout_seconds=(
                     args.agent_debate_timeout_seconds
                     if args.agent_debate_mode == "graph-live-safe"
@@ -210,6 +271,8 @@ def main(argv: list[str] | None = None) -> int:
                     else None
                 ),
                 checkpoint_dir=output_dir / "agent_debate_checkpoints",
+                connection_retry_attempts=args.agent_connection_retry_attempts,
+                connection_retry_delay_seconds=args.agent_connection_retry_delay_seconds,
             )(pack),
         )
 

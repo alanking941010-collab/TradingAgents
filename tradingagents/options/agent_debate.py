@@ -44,6 +44,61 @@ def _timeout_message(timeout_seconds: float | int | None) -> str:
     )
 
 
+def _backend_url_for_config(config: dict[str, Any]) -> str | None:
+    backend_url = config.get("backend_url")
+    if backend_url:
+        return str(backend_url)
+    if config.get("llm_provider") == "kimi-coding":
+        return "https://api.kimi.com/coding"
+    return None
+
+
+def _llm_config_summary(config: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "llm_provider": config.get("llm_provider"),
+        "deep_think_llm": config.get("deep_think_llm"),
+        "quick_think_llm": config.get("quick_think_llm"),
+        "backend_url": _backend_url_for_config(config),
+    }
+
+
+def _is_retryable_connection_error(exc: BaseException) -> bool:
+    text = f"{type(exc).__name__}: {exc}".lower()
+    retryable_markers = (
+        "apiconnectionerror",
+        "connection error",
+        "connection aborted",
+        "connection reset",
+        "connection refused",
+        "connection timed out",
+        "remote disconnected",
+        "temporarily unavailable",
+        "network is unreachable",
+    )
+    return any(marker in text for marker in retryable_markers)
+
+
+def _retry_history_entry(
+    *,
+    stage: str,
+    attempt: int,
+    config: dict[str, Any],
+    success: bool,
+    exc: BaseException | None = None,
+) -> dict[str, Any]:
+    entry = {
+        "stage": stage,
+        "attempt": attempt,
+        "success": success,
+        **_llm_config_summary(config),
+    }
+    if exc is not None:
+        entry["error_type"] = type(exc).__name__
+        entry["error_message"] = str(exc)
+        entry["retryable_connection_error"] = _is_retryable_connection_error(exc)
+    return entry
+
+
 def _failure_debate(
     *,
     status: str,
@@ -538,11 +593,14 @@ def build_live_agent_debate_provider(
     *,
     selected_analysts: Iterable[str] | None = None,
     config_overrides: dict[str, Any] | None = None,
+    fallback_config_overrides: dict[str, Any] | None = None,
     timeout_seconds: float | int | None = None,
     timeout_fallback: bool = False,
     finalization_grace_seconds: float | int | None = None,
     graph_runner: GraphRunner | None = None,
     checkpoint_dir: str | Path | None = None,
+    connection_retry_attempts: int = 1,
+    connection_retry_delay_seconds: float | int = 0,
 ) -> AgentDebateProvider:
     """Build a provider that runs the live TradingAgentsGraph for each pack.
 
@@ -550,27 +608,36 @@ def build_live_agent_debate_provider(
     should use an injected provider or JSON file instead of live graph execution.
     When ``timeout_fallback`` is true, live graph timeout/errors return a reportable
     debate payload so deterministic research-pack artifacts can still be written.
+    Retry/fallback handling is intentionally limited to connection-style errors;
+    semantic graph failures remain visible for debugging.
     """
     resolved_config_overrides = {"output_language": "Chinese"}
     if config_overrides:
         resolved_config_overrides.update(config_overrides)
+    resolved_fallback_overrides = None
+    if fallback_config_overrides:
+        resolved_fallback_overrides = {"output_language": "Chinese"}
+        resolved_fallback_overrides.update(fallback_config_overrides)
     resolved_analysts = list(selected_analysts or ["market", "news", "fundamentals"])
     resolved_runner = graph_runner or _default_graph_runner
+    max_primary_attempts = max(1, int(connection_retry_attempts or 1))
+    retry_delay = max(0.0, float(connection_retry_delay_seconds or 0))
 
     def _provider(pack: dict[str, Any]) -> dict[str, Any]:
         from tradingagents.default_config import DEFAULT_CONFIG
 
-        config = DEFAULT_CONFIG.copy()
-        config.update(resolved_config_overrides)
+        def _build_config(overrides: dict[str, Any]) -> dict[str, Any]:
+            config = DEFAULT_CONFIG.copy()
+            config.update(overrides)
+            return config
 
-        def _run() -> dict[str, Any]:
-            return _call_graph_runner(
-                resolved_runner,
-                pack=pack,
-                config=config,
-                selected_analysts=resolved_analysts,
-                checkpoint_dir=checkpoint_dir,
-            )
+        primary_config = _build_config(resolved_config_overrides)
+        fallback_config = (
+            _build_config(resolved_fallback_overrides)
+            if resolved_fallback_overrides is not None
+            else None
+        )
+        retry_history: list[dict[str, Any]] = []
 
         def _load_checkpoint() -> dict[str, Any]:
             return load_agent_debate_checkpoint(
@@ -579,28 +646,99 @@ def build_live_agent_debate_provider(
                 trade_date=pack.get("trade_date"),
             )
 
-        try:
+        def _run_once(config: dict[str, Any]) -> dict[str, Any]:
+            def _run() -> dict[str, Any]:
+                return _call_graph_runner(
+                    resolved_runner,
+                    pack=pack,
+                    config=config,
+                    selected_analysts=resolved_analysts,
+                    checkpoint_dir=checkpoint_dir,
+                )
+
             if timeout_fallback and timeout_seconds and (
                 graph_runner is None or finalization_grace_seconds
             ):
-                result = _run_in_subprocess_with_timeout(
+                return _run_in_subprocess_with_timeout(
                     _run,
                     timeout_seconds,
                     completion_probe=_load_checkpoint,
                     finalization_grace_seconds=finalization_grace_seconds,
                 )
-            else:
-                result = _run_with_timeout(_run, timeout_seconds)
+            return _run_with_timeout(_run, timeout_seconds)
+
+        def _run_stage(
+            *,
+            stage: str,
+            config: dict[str, Any],
+            attempts: int,
+        ) -> tuple[dict[str, Any], dict[str, Any]]:
+            last_exc: BaseException | None = None
+            for attempt in range(1, attempts + 1):
+                try:
+                    result = _run_once(config)
+                except AgentDebateTimeoutError:
+                    raise
+                except Exception as exc:  # noqa: BLE001 - retry/fallback policy needs provider errors
+                    last_exc = exc
+                    retry_history.append(
+                        _retry_history_entry(
+                            stage=stage,
+                            attempt=attempt,
+                            config=config,
+                            success=False,
+                            exc=exc,
+                        )
+                    )
+                    if not _is_retryable_connection_error(exc) or attempt >= attempts:
+                        raise
+                    if retry_delay > 0:
+                        time.sleep(retry_delay)
+                else:
+                    retry_history.append(
+                        _retry_history_entry(
+                            stage=stage,
+                            attempt=attempt,
+                            config=config,
+                            success=True,
+                        )
+                    )
+                    return result, {"stage": stage, "config": config}
+            assert last_exc is not None
+            raise last_exc
+
+        try:
+            try:
+                result, run_metadata = _run_stage(
+                    stage="primary",
+                    config=primary_config,
+                    attempts=max_primary_attempts,
+                )
+            except Exception as primary_exc:
+                if (
+                    fallback_config is None
+                    or isinstance(primary_exc, AgentDebateTimeoutError)
+                    or not _is_retryable_connection_error(primary_exc)
+                ):
+                    raise
+                result, run_metadata = _run_stage(
+                    stage="fallback",
+                    config=fallback_config,
+                    attempts=1,
+                )
         except AgentDebateTimeoutError as exc:
             if not timeout_fallback:
                 raise
             partial_checkpoint = _load_checkpoint()
             if partial_checkpoint.get("complete"):
-                return _checkpoint_complete_debate(
+                debate = _checkpoint_complete_debate(
                     partial_checkpoint=partial_checkpoint,
                     symbol=pack.get("product"),
                     trade_date=pack.get("trade_date"),
                 )
+                debate["llm_retry_history"] = retry_history
+                debate["llm_fallback_used"] = any(entry.get("stage") == "fallback" for entry in retry_history)
+                return debate
             partial_note = ""
             if partial_checkpoint.get("available"):
                 partial_note = (
@@ -622,17 +760,25 @@ def build_live_agent_debate_provider(
                     f"{partial_note}"
                 ),
                 partial_checkpoint=partial_checkpoint,
+                diagnostics={
+                    "retry_attempts": len(retry_history),
+                    "fallback_used": any(entry.get("stage") == "fallback" for entry in retry_history),
+                    "retry_history": retry_history,
+                },
             )
         except Exception as exc:
             if not timeout_fallback:
                 raise
             partial_checkpoint = _load_checkpoint()
             if partial_checkpoint.get("complete"):
-                return _checkpoint_complete_debate(
+                debate = _checkpoint_complete_debate(
                     partial_checkpoint=partial_checkpoint,
                     symbol=pack.get("product"),
                     trade_date=pack.get("trade_date"),
                 )
+                debate["llm_retry_history"] = retry_history
+                debate["llm_fallback_used"] = any(entry.get("stage") == "fallback" for entry in retry_history)
+                return debate
             message = (
                 f"TradingAgents full graph live debate 失败：{type(exc).__name__}: {exc}. "
                 "已保留确定性期权研究包；本节不是交易指令。"
@@ -641,19 +787,9 @@ def build_live_agent_debate_provider(
             traceback_tail = _text(diagnostics_payload.get("traceback"))
             if traceback_tail:
                 traceback_tail = "\n".join(traceback_tail.strip().splitlines()[-20:])
+            active_config = fallback_config if any(entry.get("stage") == "fallback" for entry in retry_history) else primary_config
             diagnostics = {
-                "llm_provider": resolved_config_overrides.get("llm_provider", config.get("llm_provider")),
-                "deep_think_llm": resolved_config_overrides.get("deep_think_llm", config.get("deep_think_llm")),
-                "quick_think_llm": resolved_config_overrides.get("quick_think_llm", config.get("quick_think_llm")),
-                "backend_url": (
-                    resolved_config_overrides.get("backend_url")
-                    or config.get("backend_url")
-                    or (
-                        "https://api.kimi.com/coding"
-                        if (resolved_config_overrides.get("llm_provider") or config.get("llm_provider")) == "kimi-coding"
-                        else None
-                    )
-                ),
+                **_llm_config_summary(active_config),
                 "error_type": type(exc).__name__,
                 "error_message": str(exc),
                 "traceback_tail": traceback_tail,
@@ -661,6 +797,9 @@ def build_live_agent_debate_provider(
                 "partial_checkpoint": partial_checkpoint,
                 "checkpoint_path": partial_checkpoint.get("checkpoint_path") if partial_checkpoint.get("available") else None,
                 "events_path": partial_checkpoint.get("events_path") if partial_checkpoint.get("available") else None,
+                "retry_attempts": len(retry_history),
+                "fallback_used": any(entry.get("stage") == "fallback" for entry in retry_history),
+                "retry_history": retry_history,
             }
             return _failure_debate(
                 status="failed",
@@ -683,6 +822,10 @@ def build_live_agent_debate_provider(
             trade_date=pack.get("trade_date"),
         )
         debate["processed_signal"] = decision
+        debate["llm_retry_history"] = retry_history
+        debate["llm_fallback_used"] = run_metadata["stage"] == "fallback"
+        if debate["llm_fallback_used"]:
+            debate["llm_fallback_config"] = _llm_config_summary(run_metadata["config"])
         return debate
 
     return _provider
