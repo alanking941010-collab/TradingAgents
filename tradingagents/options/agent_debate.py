@@ -17,6 +17,7 @@ import re
 import signal
 import threading
 import time
+import traceback
 from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import Any
@@ -53,6 +54,7 @@ def _failure_debate(
     section_title: str,
     section_content: str,
     partial_checkpoint: dict[str, Any] | None = None,
+    diagnostics: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     sections = [
         {
@@ -73,6 +75,8 @@ def _failure_debate(
     }
     if partial_checkpoint is not None:
         payload["partial_checkpoint"] = partial_checkpoint
+    if diagnostics is not None:
+        payload["diagnostics"] = diagnostics
     return payload
 
 
@@ -256,6 +260,7 @@ def _subprocess_target(result_queue, fn: Callable[[], Any]) -> None:
                 "ok": False,
                 "error_type": type(exc).__name__,
                 "error_message": str(exc),
+                "traceback": traceback.format_exc(),
             }
         )
 
@@ -267,7 +272,9 @@ def _subprocess_result(result_queue) -> Any:
         raise RuntimeError("live graph worker exited without returning a result") from exc
     if payload.get("ok"):
         return payload.get("result")
-    raise RuntimeError(f"{payload.get('error_type')}: {payload.get('error_message')}")
+    exc = RuntimeError(f"{payload.get('error_type')}: {payload.get('error_message')}")
+    exc.diagnostics_payload = payload
+    raise exc
 
 
 def _run_in_subprocess_with_timeout(
@@ -630,6 +637,31 @@ def build_live_agent_debate_provider(
                 f"TradingAgents full graph live debate 失败：{type(exc).__name__}: {exc}. "
                 "已保留确定性期权研究包；本节不是交易指令。"
             )
+            diagnostics_payload = getattr(exc, "diagnostics_payload", None) or {}
+            traceback_tail = _text(diagnostics_payload.get("traceback"))
+            if traceback_tail:
+                traceback_tail = "\n".join(traceback_tail.strip().splitlines()[-20:])
+            diagnostics = {
+                "llm_provider": resolved_config_overrides.get("llm_provider", config.get("llm_provider")),
+                "deep_think_llm": resolved_config_overrides.get("deep_think_llm", config.get("deep_think_llm")),
+                "quick_think_llm": resolved_config_overrides.get("quick_think_llm", config.get("quick_think_llm")),
+                "backend_url": (
+                    resolved_config_overrides.get("backend_url")
+                    or config.get("backend_url")
+                    or (
+                        "https://api.kimi.com/coding"
+                        if (resolved_config_overrides.get("llm_provider") or config.get("llm_provider")) == "kimi-coding"
+                        else None
+                    )
+                ),
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+                "traceback_tail": traceback_tail,
+                "last_progress_event": partial_checkpoint.get("last_progress_event") if partial_checkpoint.get("available") else None,
+                "partial_checkpoint": partial_checkpoint,
+                "checkpoint_path": partial_checkpoint.get("checkpoint_path") if partial_checkpoint.get("available") else None,
+                "events_path": partial_checkpoint.get("events_path") if partial_checkpoint.get("available") else None,
+            }
             return _failure_debate(
                 status="failed",
                 source="tradingagents_graph_live_failed",
@@ -639,6 +671,7 @@ def build_live_agent_debate_provider(
                 section_title="Live Graph Failure",
                 section_content=message,
                 partial_checkpoint=partial_checkpoint,
+                diagnostics=diagnostics,
             )
 
         final_state = result["final_state"]
