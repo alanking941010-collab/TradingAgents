@@ -38,7 +38,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help="SHFE option product or alias. Repeat for multiple symbols. Defaults to CU/AU/AG/AL.",
     )
-    parser.add_argument("--date", dest="trade_date", help="Trade date, e.g. 2026-05-01; omit for latest")
+    parser.add_argument(
+        "--date",
+        "--trade-date",
+        dest="trade_date",
+        help="Trade date, e.g. 2026-05-01; omit for latest",
+    )
     parser.add_argument("--expiry", help="Optional maturity date, e.g. 20260625")
     parser.add_argument("--strategy-type", default=None, help="Optional explicit strategy override for every symbol")
     parser.add_argument("--directional-bias", default="neutral", help="Selector directional bias")

@@ -202,6 +202,8 @@ def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
         "https://code.newcli.com/codex/v1",
     ])
     daily_args = build_daily_parser().parse_args([
+        "--trade-date",
+        "2026-05-15",
         "--with-agent-debate",
         "--agent-llm-provider",
         "kimi-coding",
@@ -215,6 +217,7 @@ def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
         "https://code.newcli.com/codex/v1",
     ])
 
+    assert daily_args.trade_date == "2026-05-15"
     assert single_args.agent_connection_retry_attempts == 3
     assert single_args.agent_connection_retry_delay_seconds == 0.5
     assert daily_args.agent_connection_retry_attempts == 3
