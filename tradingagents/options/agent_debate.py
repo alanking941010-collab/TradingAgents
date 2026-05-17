@@ -724,7 +724,7 @@ def build_live_agent_debate_provider(
                 result, run_metadata = _run_stage(
                     stage="fallback",
                     config=fallback_config,
-                    attempts=1,
+                    attempts=max_primary_attempts,
                 )
         except AgentDebateTimeoutError as exc:
             if not timeout_fallback:

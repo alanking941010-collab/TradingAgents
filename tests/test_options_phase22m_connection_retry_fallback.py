@@ -111,6 +111,56 @@ def test_live_debate_uses_fallback_model_after_primary_connection_retries_fail(t
     assert debate["llm_retry_history"][-1]["llm_provider"] == "openai"
 
 
+def test_live_debate_retries_fallback_connection_errors_before_succeeding(tmp_path: Path):
+    from tradingagents.options.agent_debate import build_live_agent_debate_provider
+
+    observed_configs: list[str] = []
+    fallback_calls = 0
+
+    def flaky_fallback_runner(*, pack: dict, config: dict, selected_analysts: list[str], checkpoint_dir=None):  # noqa: ARG001
+        nonlocal fallback_calls
+        observed_configs.append(config["llm_provider"])
+        if config["llm_provider"] == "kimi-coding":
+            raise RuntimeError("APIConnectionError: Connection error.")
+        fallback_calls += 1
+        if fallback_calls == 1:
+            raise RuntimeError("APIConnectionError: Connection error.")
+        return {
+            "final_state": _final_state(
+                product=pack["product"],
+                trade_date=pack["trade_date"],
+                decision="fallback retry ok",
+            ),
+            "decision": "processed:fallback-retry-ok",
+        }
+
+    provider = build_live_agent_debate_provider(
+        selected_analysts=["market"],
+        config_overrides={"llm_provider": "kimi-coding"},
+        fallback_config_overrides={"llm_provider": "foxcode", "deep_think_llm": "gpt-5.5", "quick_think_llm": "gpt-5.5"},
+        timeout_fallback=True,
+        graph_runner=flaky_fallback_runner,
+        checkpoint_dir=tmp_path,
+        connection_retry_attempts=2,
+        connection_retry_delay_seconds=0,
+    )
+
+    debate = provider({"product": "CU", "trade_date": "2026-05-08"})
+
+    assert observed_configs == ["kimi-coding", "kimi-coding", "foxcode", "foxcode"]
+    assert debate["status"] == "success"
+    assert debate["final_decision"] == "fallback retry ok"
+    assert debate["llm_fallback_used"] is True
+    assert [entry["stage"] for entry in debate["llm_retry_history"]] == [
+        "primary",
+        "primary",
+        "fallback",
+        "fallback",
+    ]
+    assert debate["llm_retry_history"][-1]["success"] is True
+    assert debate["llm_retry_history"][-1]["llm_provider"] == "foxcode"
+
+
 def test_live_debate_failure_diagnostics_include_retry_and_fallback_history(tmp_path: Path):
     from tradingagents.options.agent_debate import build_live_agent_debate_provider
 
@@ -132,9 +182,14 @@ def test_live_debate_failure_diagnostics_include_retry_and_fallback_history(tmp_
 
     assert debate["status"] == "failed"
     diagnostics = debate["diagnostics"]
-    assert diagnostics["retry_attempts"] == 3
+    assert diagnostics["retry_attempts"] == 4
     assert diagnostics["fallback_used"] is True
-    assert [entry["stage"] for entry in diagnostics["retry_history"]] == ["primary", "primary", "fallback"]
+    assert [entry["stage"] for entry in diagnostics["retry_history"]] == [
+        "primary",
+        "primary",
+        "fallback",
+        "fallback",
+    ]
     assert diagnostics["retry_history"][-1]["llm_provider"] == "openai"
 
 
@@ -200,6 +255,8 @@ def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
         "main",
         "--agent-fallback-backend-url",
         "https://code.newcli.com/codex/v1",
+        "--agent-fallback-llm-provider",
+        "openai",
     ])
     daily_args = build_daily_parser().parse_args([
         "--trade-date",
@@ -215,6 +272,8 @@ def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
         "main",
         "--agent-fallback-backend-url",
         "https://code.newcli.com/codex/v1",
+        "--agent-fallback-llm-provider",
+        "openai",
     ])
 
     assert daily_args.trade_date == "2026-05-15"

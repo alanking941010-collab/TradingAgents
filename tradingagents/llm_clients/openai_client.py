@@ -118,6 +118,7 @@ _PROVIDER_CONFIG = {
     "openrouter": ("https://openrouter.ai/api/v1", "OPENROUTER_API_KEY"),
     "ollama": ("http://localhost:11434/v1", None),
     "kimi": ("https://api.moonshot.cn/v1", "KIMI_API_KEY"),
+    "foxcode": ("https://code.newcli.com/codex/v1", "FOXCODE_API_KEY"),
 }
 
 
@@ -165,9 +166,10 @@ class OpenAIClient(BaseLLMClient):
             if key in self.kwargs:
                 llm_kwargs[key] = self.kwargs[key]
 
-        # Native OpenAI: use Responses API for consistent behavior across
-        # all model families. Third-party providers use Chat Completions.
-        if self.provider == "openai":
+        # Native OpenAI and Foxcode Codex-compatible endpoints use the
+        # Responses API for consistent GPT-5 tool behavior. Other third-party
+        # compatible providers use Chat Completions.
+        if self.provider in ("openai", "foxcode"):
             llm_kwargs["use_responses_api"] = True
 
         # DeepSeek's thinking-mode quirks live in their own subclass so the
