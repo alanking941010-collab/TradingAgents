@@ -238,11 +238,14 @@ class PortfolioDecision(BaseModel):
             "key risk levels, and time horizon. Two to four sentences."
         ),
     )
-    investment_thesis: str = Field(
+    investment_thesis: Optional[str] = Field(
+        default=None,
         description=(
             "Detailed reasoning anchored in specific evidence from the analysts' "
             "debate. If prior lessons are referenced in the prompt context, "
-            "incorporate them; otherwise rely solely on the current analysis."
+            "incorporate them; otherwise rely solely on the current analysis. "
+            "If omitted by a structured-output provider, the renderer will fall "
+            "back to the executive summary so the graph can still return a stable decision."
         ),
     )
     scenario_pnl_assessment: Optional[str] = Field(
@@ -292,7 +295,7 @@ def render_pm_decision(decision: PortfolioDecision) -> str:
         "",
         f"**Executive Summary**: {decision.executive_summary}",
         "",
-        f"**Investment Thesis**: {decision.investment_thesis}",
+        f"**Investment Thesis**: {decision.investment_thesis or decision.executive_summary}",
     ]
     if decision.scenario_pnl_assessment:
         parts.extend(["", f"**Scenario PnL Assessment**: {decision.scenario_pnl_assessment}"])

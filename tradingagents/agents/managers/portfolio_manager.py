@@ -61,8 +61,14 @@ def create_portfolio_manager(llm):
 {history}
 
 ---
+Be decisive and ground every conclusion in specific evidence from the analysts.
 
-Be decisive and ground every conclusion in specific evidence from the analysts.{options_portfolio_instruction(state["company_of_interest"])}{get_language_instruction()}"""
+Structured PortfolioDecision requirements:
+- Always populate `rating` using exactly one rating-scale value.
+- Always populate `executive_summary` with the actionable decision summary.
+- Always populate `investment_thesis` with the evidence-based reasoning; do not omit this field even if it overlaps with the summary.
+- For options-mode runs, also populate scenario/risk/no-trade fields when the context contains option strategy, scenario PnL, Greeks, liquidity, margin, or risk-budget evidence.
+{options_portfolio_instruction(state["company_of_interest"])}{get_language_instruction()}"""
 
         final_trade_decision = invoke_structured_or_freetext(
             structured_llm,

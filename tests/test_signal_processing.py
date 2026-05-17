@@ -43,6 +43,28 @@ class TestParseRating:
         )
         assert parse_rating(text) == "Buy"
 
+    def test_portfolio_decision_missing_investment_thesis_still_renders(self):
+        # Regression: some live structured-output providers may omit the PM
+        # investment_thesis field while still returning a usable rating and
+        # executive_summary. The schema should accept that partial structured
+        # payload and render a stable markdown section instead of forcing the
+        # graph down the noisy free-text fallback path.
+        from tradingagents.agents.schemas import PortfolioDecision, render_pm_decision
+
+        decision = PortfolioDecision.model_validate(
+            {
+                "rating": "Underweight",
+                "executive_summary": "Keep the CU option structure on watch; trim exposure if IV rises sharply.",
+                "options_risk_assessment": "Liquidity is weak and credit is indicative, not executable.",
+            }
+        )
+
+        rendered = render_pm_decision(decision)
+
+        assert "**Rating**: Underweight" in rendered
+        assert "**Investment Thesis**: Keep the CU option structure on watch" in rendered
+        assert parse_rating(rendered) == "Underweight"
+
     def test_explicit_label_wins_over_prose_with_markdown(self):
         text = (
             "The buy thesis is weakened by guidance.\n"
