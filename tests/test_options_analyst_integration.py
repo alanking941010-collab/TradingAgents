@@ -51,6 +51,22 @@ def test_options_symbol_enables_options_tools_and_volatility_first_prompt_for_ma
     assert "option close + futures close" in prompt
 
 
+def test_market_analyst_options_mode_omits_generic_stock_indicator_tools_and_prompt():
+    from tradingagents.agents.analysts.market_analyst import create_market_analyst
+
+    llm = SpyLLM()
+    node = create_market_analyst(llm)
+    node(_state("CU"))
+
+    assert "get_stock_data" not in llm.bound_tool_names
+    assert "get_indicators" not in llm.bound_tool_names
+    assert "get_option_trade_context" in llm.bound_tool_names
+    prompt = "\n".join(llm.prompt_messages).lower()
+    assert "deterministic options tools" in prompt
+    assert "moving averages" not in prompt
+    assert "please make sure to call get_stock_data first" not in prompt
+
+
 def test_non_options_symbol_keeps_stock_style_market_toolset():
     from tradingagents.agents.analysts.market_analyst import create_market_analyst
 
