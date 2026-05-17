@@ -301,7 +301,8 @@ def get_indicator(symbol: str, indicator: str, curr_date: str, look_back_days: i
     # Use one row per date/source-contract combination. For multi-contract rows,
     # keep the first per date after source ordering so the output remains compact.
     df = df.sort_values(["date", "contract" if "contract" in df.columns else "source"]).drop_duplicates("date")
-    df[indicator] = _indicator_series(df, indicator).round(6)
+    values = pd.to_numeric(_indicator_series(df, indicator), errors="coerce")
+    df[indicator] = values.round(6)
     return _format_df(title, df[["date", indicator, "close", "settle", "source"]], max_rows=80)
 
 

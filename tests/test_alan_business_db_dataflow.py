@@ -165,6 +165,14 @@ def test_route_indicators_calculates_from_local_ohlcv(alan_business_dbs):
     assert "2026-05-01" in result
 
 
+def test_route_indicators_handles_nullable_rsi_values_without_crashing(alan_business_dbs):
+    result = route_to_vendor("get_indicators", "CU", "rsi", "2026-05-03", 10)
+
+    assert "rsi" in result
+    assert "Alan business DB" in result
+    assert "2026-05-01" in result
+
+
 def test_route_fundamentals_combines_three_business_dbs(alan_business_dbs):
     result = route_to_vendor("get_fundamentals", "CU", "2026-05-03")
     assert "Alan business DB fundamentals/context" in result
