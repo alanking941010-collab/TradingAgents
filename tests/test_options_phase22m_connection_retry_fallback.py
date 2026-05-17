@@ -193,6 +193,49 @@ def test_live_debate_failure_diagnostics_include_retry_and_fallback_history(tmp_
     assert diagnostics["retry_history"][-1]["llm_provider"] == "openai"
 
 
+def test_live_debate_connection_exhaustion_uses_deterministic_pack_fallback(tmp_path: Path):
+    from tradingagents.options.agent_debate import build_live_agent_debate_provider
+
+    def failing_runner(*, pack: dict, config: dict, selected_analysts: list[str], checkpoint_dir=None):  # noqa: ARG001
+        raise RuntimeError("APIConnectionError: Connection error.")
+
+    provider = build_live_agent_debate_provider(
+        selected_analysts=["market"],
+        config_overrides={"llm_provider": "kimi-coding"},
+        fallback_config_overrides={"llm_provider": "foxcode", "deep_think_llm": "gpt-5.5", "quick_think_llm": "gpt-5.5"},
+        timeout_fallback=True,
+        graph_runner=failing_runner,
+        checkpoint_dir=tmp_path,
+        connection_retry_attempts=2,
+        connection_retry_delay_seconds=0,
+    )
+
+    debate = provider(
+        {
+            "product": "CU",
+            "trade_date": "2026-05-08",
+            "summary": {
+                "selected_strategy": "short_iron_condor",
+                "selected_decision": "watch",
+                "selected_score": 61.0,
+                "execution_liquidity_grade": "weak",
+                "worst_scenario_pnl_cash": -6780.0,
+                "replay_final_pnl_cash": 0.0,
+            },
+        }
+    )
+
+    assert debate["status"] == "deterministic_fallback"
+    assert debate["source"] == "tradingagents_graph_connection_failure_deterministic_fallback"
+    assert "short_iron_condor" in debate["final_decision"]
+    assert debate["llm_fallback_used"] is True
+    assert len(debate["llm_retry_history"]) == 4
+    assert debate["diagnostics"]["fallback_used"] is True
+    rendered = "\n".join(section["content"] for section in debate["sections"])
+    assert "APIConnectionError" in rendered
+    assert "execution_liquidity_grade=weak" in rendered
+
+
 def test_background_launcher_preserves_retry_and_fallback_flags(tmp_path: Path):
     from scripts.options_background_launcher import build_background_launch_plan
 

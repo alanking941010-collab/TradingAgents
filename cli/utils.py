@@ -244,6 +244,7 @@ def select_llm_provider() -> tuple[str, str | None]:
         ("Ollama", "ollama", "http://localhost:11434/v1"),
         ("Kimi (Moonshot)", "kimi", "https://api.moonshot.cn/v1"),
         ("Kimi Coding Plan", "kimi-coding", "https://api.kimi.com/coding"),
+        ("Foxcode Codex Responses", "foxcode", "https://code.newcli.com/codex/v1"),
     ]
 
     choice = questionary.select(

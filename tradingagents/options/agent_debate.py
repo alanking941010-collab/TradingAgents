@@ -135,6 +135,105 @@ def _failure_debate(
     return payload
 
 
+def _retry_history_is_all_connection_failures(retry_history: list[dict[str, Any]]) -> bool:
+    """Return true when every recorded live attempt failed with a retryable connection error."""
+    if not retry_history:
+        return False
+    return all(
+        entry.get("success") is False
+        and entry.get("retryable_connection_error") is True
+        for entry in retry_history
+    )
+
+
+def _pack_has_deterministic_summary(pack: dict[str, Any]) -> bool:
+    summary = pack.get("summary")
+    return isinstance(summary, dict) and bool(summary.get("selected_strategy"))
+
+
+def _format_summary_line(summary: dict[str, Any], key: str) -> str | None:
+    if key not in summary or summary.get(key) is None:
+        return None
+    return f"- {key}={summary.get(key)}"
+
+
+def _deterministic_connection_fallback_debate(
+    *,
+    pack: dict[str, Any],
+    retry_history: list[dict[str, Any]],
+    partial_checkpoint: dict[str, Any] | None,
+    diagnostics: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a reportable deterministic fallback when all live LLM attempts lose connection.
+
+    This does not pretend that the full TradingAgents LLM debate completed. It
+    prevents operational provider/network instability from turning the whole
+    report into a failed debate section while keeping retry diagnostics auditable.
+    """
+    summary = pack.get("summary") or {}
+    selected_strategy = _text(summary.get("selected_strategy")) or "unknown"
+    selected_decision = _text(summary.get("selected_decision")) or "unknown"
+    final_decision = (
+        "Live TradingAgents LLM debate unavailable after retry/fallback connection errors; "
+        f"using deterministic options pack fallback: selected_strategy={selected_strategy}, "
+        f"selected_decision={selected_decision}."
+    )
+    attempt_lines = [
+        "- "
+        f"{entry.get('stage')}#{entry.get('attempt')}: "
+        f"{entry.get('llm_provider')}/{entry.get('deep_think_llm')} "
+        f"retryable={entry.get('retryable_connection_error')} "
+        f"error={entry.get('error_message')}"
+        for entry in retry_history
+    ]
+    summary_keys = (
+        "selected_strategy",
+        "selected_decision",
+        "selected_score",
+        "risk_budget_status",
+        "selected_risk_budget_utilization",
+        "execution_liquidity_grade",
+        "worst_scenario_pnl_cash",
+        "replay_final_pnl_cash",
+        "replay_max_drawdown_cash",
+        "replay_win_rate",
+        "report_title",
+    )
+    summary_lines = [
+        line for key in summary_keys if (line := _format_summary_line(summary, key))
+    ]
+    sections = [
+        {
+            "title": "Live Graph Connection Failure",
+            "content": (
+                "完整 TradingAgentsGraph 多智能体辩论在所有 primary/fallback LLM 尝试中均遇到"
+                "可重试连接错误，因此未生成可信的 live LLM debate。以下为连接尝试摘要；"
+                "确定性期权 analytics、策略筛选、风险预算、流动性和情景 PnL 仍是审计来源。\n"
+                + "\n".join(attempt_lines)
+            ),
+        },
+        {
+            "title": "Deterministic Research Pack Fallback",
+            "content": "\n".join(summary_lines),
+        },
+    ]
+    if partial_checkpoint and partial_checkpoint.get("available"):
+        sections.extend(partial_checkpoint.get("sections") or [])
+    return {
+        "debate_type": "tradingagents_graph_debate",
+        "source": "tradingagents_graph_connection_failure_deterministic_fallback",
+        "status": "deterministic_fallback",
+        "symbol": pack.get("product"),
+        "trade_date": pack.get("trade_date"),
+        "final_decision": final_decision,
+        "sections": sections,
+        "partial_checkpoint": partial_checkpoint,
+        "diagnostics": diagnostics,
+        "llm_retry_history": retry_history,
+        "llm_fallback_used": any(entry.get("stage") == "fallback" for entry in retry_history),
+    }
+
+
 def _safe_component(value: Any) -> str:
     text = _text(value) or "unknown"
     return re.sub(r"[^A-Za-z0-9_.-]+", "_", text).strip("_") or "unknown"
@@ -801,6 +900,13 @@ def build_live_agent_debate_provider(
                 "fallback_used": any(entry.get("stage") == "fallback" for entry in retry_history),
                 "retry_history": retry_history,
             }
+            if _pack_has_deterministic_summary(pack) and _retry_history_is_all_connection_failures(retry_history):
+                return _deterministic_connection_fallback_debate(
+                    pack=pack,
+                    retry_history=retry_history,
+                    partial_checkpoint=partial_checkpoint,
+                    diagnostics=diagnostics,
+                )
             return _failure_debate(
                 status="failed",
                 source="tradingagents_graph_live_failed",

@@ -125,6 +125,16 @@ MODEL_OPTIONS: ProviderModeOptions = {
             ("Custom model ID", "custom"),
         ],
     },
+    "foxcode": {
+        "quick": [
+            ("GPT-5.5 via Foxcode Codex Responses", "gpt-5.5"),
+            ("Custom model ID", "custom"),
+        ],
+        "deep": [
+            ("GPT-5.5 via Foxcode Codex Responses", "gpt-5.5"),
+            ("Custom model ID", "custom"),
+        ],
+    },
     # OpenRouter: fetched dynamically. Azure: any deployed model name.
     "ollama": {
         "quick": [
