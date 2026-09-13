@@ -136,7 +136,33 @@ def test_daily_cli_agent_debate_config_overrides_support_kimi_coding():
     assert overrides["deep_think_llm"] == "kimi-k2.6"
     assert overrides["quick_think_llm"] == "kimi-k2.6"
     assert overrides["output_language"] == "Chinese"
-    assert "backend_url" not in overrides
+    assert overrides["backend_url"] == "https://api.kimi.com/coding"
+
+
+def test_daily_cli_agent_debate_defaults_to_current_main_model():
+    from scripts.build_options_research_pack_daily import _agent_debate_config_overrides, build_arg_parser
+
+    args = build_arg_parser().parse_args([
+        "--with-agent-debate",
+    ])
+
+    overrides = _agent_debate_config_overrides(args)
+
+    assert overrides["output_language"] == "Chinese"
+    assert overrides["llm_provider"] == "foxcode"
+    assert overrides["deep_think_llm"] == "gpt-5.5"
+    assert overrides["quick_think_llm"] == "gpt-5.5"
+    assert overrides["backend_url"] == "https://code.newcli.com/codex/v1"
+
+
+def test_daily_cli_agent_debate_default_fallback_preset_is_kimi():
+    from scripts.build_options_research_pack_daily import build_arg_parser
+
+    args = build_arg_parser().parse_args([
+        "--with-agent-debate",
+    ])
+
+    assert args.agent_fallback_preset == "kimi"
 
 
 def test_single_cli_agent_debate_config_overrides_support_explicit_models():

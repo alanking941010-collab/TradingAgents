@@ -93,7 +93,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--agent-llm-provider",
         default=None,
-        help="Optional provider for --with-agent-debate, e.g. kimi-coding. Defaults to project config.",
+        help="Optional provider for --with-agent-debate, e.g. kimi-coding. Defaults to the current main provider foxcode/gpt-5.5.",
     )
     parser.add_argument(
         "--agent-deep-model",
@@ -153,9 +153,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--agent-fallback-preset",
-        choices=["none", "main"],
-        default="none",
-        help="Optional fallback model preset after primary connection retries fail. 'main' defaults to openai/gpt-5.5; env/explicit flags may override.",
+        choices=["none", "kimi", "main"],
+        default="kimi",
+        help="Optional fallback model preset after primary connection retries fail. 'kimi' defaults to kimi-coding/kimi-k2.6; 'main' defaults to openai/gpt-5.5; 'none' disables fallback.",
     )
     parser.add_argument("--agent-fallback-llm-provider", default=None, help="Optional fallback llm_provider after primary connection retries fail.")
     parser.add_argument("--agent-fallback-deep-model", default=None, help="Optional fallback deep_think_llm model.")
@@ -182,12 +182,23 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def _agent_debate_config_overrides(args: argparse.Namespace) -> dict:
     """Build TradingAgentsGraph config overrides for live agent debate."""
-    overrides = {"output_language": "Chinese"}
+    overrides = {
+        "output_language": "Chinese",
+        "llm_provider": os.environ.get("TRADINGAGENTS_AGENT_LIVE_LLM_PROVIDER", "foxcode"),
+        "deep_think_llm": os.environ.get("TRADINGAGENTS_AGENT_LIVE_DEEP_MODEL", "gpt-5.5"),
+        "quick_think_llm": os.environ.get("TRADINGAGENTS_AGENT_LIVE_QUICK_MODEL", "gpt-5.5"),
+        "backend_url": os.environ.get("TRADINGAGENTS_AGENT_LIVE_BACKEND_URL", "https://code.newcli.com/codex/v1"),
+    }
     if args.agent_llm_provider:
         overrides["llm_provider"] = args.agent_llm_provider
         if args.agent_llm_provider == "kimi-coding":
             overrides["deep_think_llm"] = "kimi-k2.6"
             overrides["quick_think_llm"] = "kimi-k2.6"
+            overrides["backend_url"] = "https://api.kimi.com/coding"
+        elif args.agent_llm_provider == "foxcode":
+            overrides["deep_think_llm"] = args.agent_deep_model or os.environ.get("TRADINGAGENTS_AGENT_LIVE_DEEP_MODEL", "gpt-5.5")
+            overrides["quick_think_llm"] = args.agent_quick_model or os.environ.get("TRADINGAGENTS_AGENT_LIVE_QUICK_MODEL", "gpt-5.5")
+            overrides["backend_url"] = args.agent_backend_url or os.environ.get("TRADINGAGENTS_AGENT_LIVE_BACKEND_URL", "https://code.newcli.com/codex/v1")
     if args.agent_deep_model:
         overrides["deep_think_llm"] = args.agent_deep_model
     if args.agent_quick_model:
@@ -221,7 +232,16 @@ def _agent_debate_fallback_config_overrides(args: argparse.Namespace) -> dict | 
         if env_backend:
             overrides["backend_url"] = env_backend
     else:
-        overrides = {"output_language": "Chinese"}
+        overrides = {
+            "llm_provider": os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_LLM_PROVIDER", "kimi-coding"),
+            "deep_think_llm": os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_DEEP_MODEL", "kimi-k2.6"),
+            "quick_think_llm": os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_QUICK_MODEL", "kimi-k2.6"),
+        }
+        env_backend = os.environ.get("TRADINGAGENTS_AGENT_FALLBACK_BACKEND_URL")
+        if env_backend:
+            overrides["backend_url"] = env_backend
+        else:
+            overrides["backend_url"] = "https://api.kimi.com/coding"
 
     if args.agent_fallback_llm_provider:
         overrides["llm_provider"] = args.agent_fallback_llm_provider

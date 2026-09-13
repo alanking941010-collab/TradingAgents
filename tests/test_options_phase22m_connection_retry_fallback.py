@@ -265,7 +265,7 @@ def test_background_launcher_preserves_retry_and_fallback_flags(tmp_path: Path):
     assert "--agent-fallback-backend-url https://code.newcli.com/codex/v1" in script
 
 
-def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
+def test_single_and_daily_cli_parse_retry_and_default_kimi_fallback_preset():
     from scripts.build_option_research_pack import (
         _agent_debate_config_overrides as single_overrides,
     )
@@ -288,35 +288,19 @@ def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
     single_args = build_single_parser().parse_args([
         "CU",
         "--with-agent-debate",
-        "--agent-llm-provider",
-        "kimi-coding",
         "--agent-connection-retry-attempts",
         "3",
         "--agent-connection-retry-delay-seconds",
         "0.5",
-        "--agent-fallback-preset",
-        "main",
-        "--agent-fallback-backend-url",
-        "https://code.newcli.com/codex/v1",
-        "--agent-fallback-llm-provider",
-        "openai",
     ])
     daily_args = build_daily_parser().parse_args([
         "--trade-date",
         "2026-05-15",
         "--with-agent-debate",
-        "--agent-llm-provider",
-        "kimi-coding",
         "--agent-connection-retry-attempts",
         "3",
         "--agent-connection-retry-delay-seconds",
         "0.5",
-        "--agent-fallback-preset",
-        "main",
-        "--agent-fallback-backend-url",
-        "https://code.newcli.com/codex/v1",
-        "--agent-fallback-llm-provider",
-        "openai",
     ])
 
     assert daily_args.trade_date == "2026-05-15"
@@ -324,12 +308,20 @@ def test_single_and_daily_cli_parse_retry_and_main_fallback_preset():
     assert single_args.agent_connection_retry_delay_seconds == 0.5
     assert daily_args.agent_connection_retry_attempts == 3
     assert daily_args.agent_connection_retry_delay_seconds == 0.5
-    assert single_overrides(single_args)["llm_provider"] == "kimi-coding"
-    assert daily_overrides(daily_args)["llm_provider"] == "kimi-coding"
+    assert single_overrides(single_args)["llm_provider"] == "foxcode"
+    assert daily_overrides(daily_args)["llm_provider"] == "foxcode"
+    assert single_overrides(single_args)["deep_think_llm"] == "gpt-5.5"
+    assert single_overrides(single_args)["quick_think_llm"] == "gpt-5.5"
+    assert daily_overrides(daily_args)["deep_think_llm"] == "gpt-5.5"
+    assert daily_overrides(daily_args)["quick_think_llm"] == "gpt-5.5"
+    assert single_overrides(single_args)["backend_url"] == "https://code.newcli.com/codex/v1"
+    assert daily_overrides(daily_args)["backend_url"] == "https://code.newcli.com/codex/v1"
     assert single_fallback(single_args) == {
-        "llm_provider": "openai",
-        "deep_think_llm": "gpt-5.5",
-        "quick_think_llm": "gpt-5.5",
-        "backend_url": "https://code.newcli.com/codex/v1",
+        "llm_provider": "kimi-coding",
+        "deep_think_llm": "kimi-k2.6",
+        "quick_think_llm": "kimi-k2.6",
+        "backend_url": "https://api.kimi.com/coding",
     }
     assert daily_fallback(daily_args) == single_fallback(single_args)
+    assert build_single_parser().parse_args(["CU", "--with-agent-debate"]).agent_fallback_preset == "kimi"
+    assert build_daily_parser().parse_args(["--with-agent-debate"]).agent_fallback_preset == "kimi"
