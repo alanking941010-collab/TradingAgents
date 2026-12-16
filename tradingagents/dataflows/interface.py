@@ -155,6 +155,17 @@ def get_vendor(category: str, method: str = None) -> str:
 def route_to_vendor(method: str, *args, **kwargs):
     """Route method calls to appropriate vendor implementation with fallback support."""
     category = get_category_for_method(method)
+    from tradingagents.local_research import active_request
+
+    scope = active_request()
+    if scope and scope.get('access') == 'local_only' and scope.get('modules'):
+        # No external fallback for an admitted local instrument. Keep global
+        # configuration untouched so unscoped users can keep their vendors.
+        local = VENDOR_METHODS.get(method, {}).get('alan_db')
+        if not local:
+            return 'LIMITED: no local provider for this method'
+        fn = local[0] if isinstance(local, list) else local
+        return fn(*args, **kwargs)
     vendor_config = get_vendor(category, method)
     primary_vendors = [v.strip() for v in vendor_config.split(',')]
 

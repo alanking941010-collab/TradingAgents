@@ -1,0 +1,183 @@
+"""Explicit local research requests; no model calls, no network and no database writes."""
+
+import contextlib
+import contextvars
+import datetime as dt
+import re
+
+CST = dt.timezone(dt.timedelta(hours=8))
+_SCOPE = contextvars.ContextVar("research_request", default=None)
+ALIASES = {
+    "沪铜": "CU",
+    "铜": "CU",
+    "黄金": "AU",
+    "沪金": "AU",
+    "白银": "AG",
+    "沪银": "AG",
+    "氧化铝": "AO",
+    "铝": "AL",
+    "锌": "ZN",
+    "镍": "NI",
+    "铅": "PB",
+    "锡": "SN",
+    "生益科技": "600183.SH",
+    "中韩半导体ETF": "513310.SH",
+}
+METALS = ("CU", "AU", "AG", "AL", "ZN", "NI", "PB", "SN", "AO")
+NAMES = dict(
+    COPPER="CU",
+    GOLD="AU",
+    SILVER="AG",
+    ALUMINUM="AL",
+    ALUMINIUM="AL",
+    ZINC="ZN",
+    NICKEL="NI",
+    LEAD="PB",
+    TIN="SN",
+    ALUMINA="AO",
+)
+FUT = re.compile(r"(CU|AU|AG|AL|ZN|NI|PB|SN|AO)(\d{4})?(?:\.SHF)?")
+STOCK = re.compile(r"\d{6}\.(?:SH|SZ|BJ)")
+
+
+def day(value):
+    return (
+        dt.date.fromisoformat(str(value)).strftime("%Y%m%d")
+        if "-" in str(value)
+        else dt.datetime.strptime(str(value), "%Y%m%d").strftime("%Y%m%d")
+    )
+
+
+def clock(value):
+    # A bare date is explicitly end-of-day; an intraday cutoff must carry a zone.
+    raw = str(value).strip()
+    if re.fullmatch(r"\d{4}-?\d{2}-?\d{2}", raw):
+        return dt.datetime.strptime(day(raw), "%Y%m%d").replace(tzinfo=CST, hour=23, minute=59, second=59)
+    t = dt.datetime.fromisoformat(raw)
+    if t.tzinfo is None:
+        raise ValueError("as_of requires timezone")
+    return t.astimezone(CST).replace(microsecond=0)
+
+
+def normalize(symbol):
+    s = str(symbol).upper().replace(" ", "").strip()
+    s = ALIASES.get(s, NAMES.get(s, s))
+    f = FUT.fullmatch(s)
+    if f:
+        if f[2] and not 1 <= int(f[2][-2:]) <= 12:
+            raise ValueError("invalid contract month")
+        return f[1] + (f[2] + ".SHF" if f[2] else "")
+    if STOCK.fullmatch(s) or re.fullmatch("[A-Z]{1,8}", s) or s == "PORTFOLIO":
+        return s
+    raise ValueError("supply an exact instrument code")
+
+
+def route(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
+    at = clock(as_of)
+    cut = at.strftime("%Y%m%d")
+    date = day(trade_date) if trade_date else cut
+    if date > cut:
+        raise ValueError("trade_date exceeds cutoff")
+    if intent not in ("auto", "equity", "etf", "commodity", "portfolio", "options", "protection"):
+        raise ValueError("invalid intent")
+    q = str(question).strip()
+    z = re.sub(r"\s+", "", q.upper())
+    focus = re.sub(r"(?:不要|只字不提|不查|不看|排除|不含|不考虑|不分析)(?:期权|IV|波动率)", "", z)
+    focus = re.sub(r"(?:历史|实现|已实现|实际)波动率", "", focus)
+    if re.search("不看期权|不要期权|不考虑期权", z):
+        focus = ""
+    wants = intent in ("options", "protection") or (
+        intent == "auto"
+        and bool(
+            re.search(
+                "期权|隐波|隐含波动率|波动率|偏度|跨式|宽跨|保护翼|GAMMA|VEGA|SKEW|IV(?![A-Z])|VRP", focus
+            )
+        )
+    )
+    portfolio = intent in ("portfolio", "protection") or (
+        intent == "auto" and bool(re.search("我的持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口", z))
+    )
+    for word in ("沪铜", "沪金", "沪银", "铜", "黄金", "白银", "氧化铝", "铝", "锌", "镍", "铅", "锡"):
+        q = re.sub(re.escape(word) + r"\s*(?=\d{4}(?!\d))", lambda _: ALIASES[word], q)
+    codes = re.findall(
+        r"(?<![A-Z0-9])(?:\d{6}\.(?:SH|SZ|BJ)|(?:CU|AU|AG|AL|ZN|NI|PB|SN|AO)(?:\d{4})?(?:\.SHF)?)(?![A-Z0-9.])",
+        q.upper(),
+    )
+    hits = list(dict.fromkeys(normalize(x) for x in codes))
+    aliases = []
+    left = z
+    for word in sorted(ALIASES, key=len, reverse=True):
+        if word in left:
+            aliases.append(ALIASES[word])
+            left = left.replace(word, "")
+    for x in aliases:
+        if not any(k.startswith(x) for k in hits):
+            hits.append(x)
+    if symbol:
+        s = normalize(symbol)
+        if not portfolio and any(k != s and not (k in METALS and s.startswith(k)) for k in hits):
+            raise ValueError("symbol conflict")
+    elif len(hits) == 1:
+        s = hits[0]
+    elif z in NAMES:
+        s = NAMES[z]
+    elif re.fullmatch("[A-Z]{1,5}", z) and z not in ("IV", "ETF", "VRP"):
+        s = z
+    else:
+        s = ""
+    if s == "PORTFOLIO":
+        portfolio = True
+    if portfolio:
+        s = "PORTFOLIO"
+    fut = FUT.fullmatch(s)
+    etf = STOCK.fullmatch(s) and s.startswith(("51", "52", "53", "56", "58", "15", "16", "18"))
+    primary = "portfolio" if portfolio else "commodity" if fut else "etf" if etf else "equity" if s else ""
+    if intent in ("equity", "commodity", "etf") and primary != intent:
+        raise ValueError("intent and asset mismatch")
+    modules = ([primary] if primary else []) + (["options"] if wants and primary else [])
+    skills = {
+        "commodity": ["alan_intelligence_engine", "commodity-crowding-analysis"],
+        "equity": ["a-share-fundamental-valuation"],
+        "etf": ["a-share-portfolio-review-pipeline"],
+        "options": ["options-analytics-core", "independent-research-critic"],
+        "portfolio": ["a-share-portfolio-review-pipeline", "investment-hypothesis-review"],
+    }
+    return dict(
+        schema="research.4a.v1",
+        symbol=s,
+        question=str(question).strip(),
+        modules=modules,
+        product=fut[1] if fut else None,
+        contract=s if fut and fut[2] else None,
+        trade_date=date,
+        as_of=at.isoformat(),
+        intent=intent,
+        skills=list(dict.fromkeys(n for m in modules for n in skills[m])),
+        eligibility="stored_version_at_cutoff_not_first_release",
+        access="local_only",
+    )
+
+
+@contextlib.contextmanager
+def using_request(request):
+    token = _SCOPE.set(request)
+    try:
+        yield request
+    finally:
+        _SCOPE.reset(token)
+
+
+def active_request():
+    return _SCOPE.get()
+
+
+def admitted_symbol(symbol):
+    """Do not let a follow-up tool switch market or replace an identified month."""
+    scope = active_request()
+    if scope is None:
+        return True
+    try:
+        code = normalize(symbol)
+    except ValueError:
+        return False
+    return code == scope["symbol"] or bool(scope.get("contract") and code == scope.get("product"))

@@ -21,6 +21,21 @@ from typing import Iterable, Optional
 import pandas as pd
 
 from tradingagents.dataflows import local_paths
+from tradingagents.local_research import active_request, research, route
+from tradingagents.local_research.store import statements, _ts, _connect, _select
+from tradingagents.local_research.request import clock, day, STOCK, admitted_symbol
+from contextlib import closing
+import json
+import re
+
+
+def _bound_date(value):
+    scope = active_request()
+    if not scope:
+        return value
+    cutoff = scope['as_of'] if not value else min(clock(value).isoformat(),scope['as_of'])
+    return min(cutoff,clock(scope['trade_date']).isoformat())
+
 
 METALS_DB_ENV = local_paths.METALS_DB_ENV
 SHFE_OPTIONS_DB_ENV = local_paths.SHFE_OPTIONS_DB_ENV
@@ -92,7 +107,7 @@ def _connect_ro(path: str) -> sqlite3.Connection:
 
 def _table_exists(path: str, name: str) -> bool:
     try:
-        with _connect_ro(path) as con:
+        with closing(_connect_ro(path)) as con:
             row = con.execute(
                 "select 1 from sqlite_master where name=? and type in ('table','view')",
                 (name,),
@@ -103,7 +118,7 @@ def _table_exists(path: str, name: str) -> bool:
 
 
 def _read_sql(path: str, sql: str, params: Iterable = ()) -> pd.DataFrame:
-    with _connect_ro(path) as con:
+    with closing(_connect_ro(path)) as con:
         return pd.read_sql_query(sql, con, params=tuple(params))
 
 
@@ -145,6 +160,38 @@ def _safe_section(title: str, func) -> str:
 
 
 def _local_ohlcv(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
+    scope=active_request()
+    if not admitted_symbol(symbol):return pd.DataFrame()
+    limit=_bound_date(end_date)
+    try:
+        req=route('',limit,symbol=symbol)
+    except ValueError:
+        return pd.DataFrame()
+    if scope or STOCK.fullmatch(req['symbol']) or req['contract']:
+        if scope and scope.get('contract') and scope.get('product')==req.get('product'):
+            req=dict(req,contract=scope['contract'])
+        rows=[]
+        try:
+            with closing(_connect('TUSHARE')) as db:
+                if req['product']:
+                    code=req['contract']
+                    if not code:
+                        maps=_ts(db,req,'fut_mapping','mapping_ts_code',req['product']+'.SHF',260)
+                        for mapping in maps:
+                            if mapping['trade_date']<day(start_date):break
+                            actual=mapping['mapping_ts_code']
+                            if not actual or not re.fullmatch(req['product']+r'\d{4}\.SHF',actual):continue
+                            rows.extend(_select(db,'raw_fut_daily','ts_code,trade_date,close,settle,oi,vol','ts_code=? AND trade_date=?',(actual,mapping['trade_date']),'known_at DESC',req))
+                    else:rows=_ts(db,req,'fut_daily','close,settle,oi,vol',code,260)
+                elif STOCK.fullmatch(req['symbol']):
+                    table='fund_daily' if 'etf' in req['modules'] else 'daily'
+                    rows=_ts(db,req,table,'open,high,low,close,vol',req['symbol'],260)
+        except (sqlite3.Error,FileNotFoundError):return pd.DataFrame()
+        for row in rows:
+            row.update(date=_fmt_date_iso(row['trade_date']),contract=row['ts_code'],volume=row['vol'])
+            row.setdefault('settle',None)
+            for col in ('open','high','low'):row.setdefault(col,None)
+        return pd.DataFrame([r for r in reversed(rows) if r['trade_date']>=day(start_date)])
     raw, product, metal = _normalize_symbol(symbol)
     frames: list[pd.DataFrame] = []
 
@@ -219,8 +266,12 @@ def _local_ohlcv(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
 
 
 def get_stock_data(symbol: str, start_date: str, end_date: str) -> str:
-    """Return local OHLCV/futures data from Alan's business SQLite DBs."""
+    """Return local OHLCV/futures data governed by the current request."""
+    if not admitted_symbol(symbol):return 'UNSUPPORTED_INSTRUMENT'
     df = _local_ohlcv(symbol, start_date, end_date)
+    if active_request():
+        if df.empty:return 'LIMITED: no local market rows in scope'
+        return _format_df('Local market rows (source, actual date and known_at below)', df, max_rows=80)
     header = (
         f"# Alan business DB market data for {symbol.upper()} from {start_date} to {end_date}\n"
         f"# Sources: metals_data.db, shfe_options.db, tushare.db (read-only SQLite)\n\n"
@@ -292,7 +343,8 @@ def _indicator_series(df: pd.DataFrame, indicator: str) -> pd.Series:
 
 
 def get_indicator(symbol: str, indicator: str, curr_date: str, look_back_days: int = 30) -> str:
-    curr = datetime.strptime(curr_date, "%Y-%m-%d")
+    curr = clock(_bound_date(curr_date))
+    curr_date = curr.date().isoformat()
     start = (curr - timedelta(days=int(look_back_days))).strftime("%Y-%m-%d")
     df = _local_ohlcv(symbol, start, curr_date)
     title = f"Alan business DB {indicator} values for {symbol.upper()} from {start} to {curr_date}"
@@ -306,18 +358,36 @@ def get_indicator(symbol: str, indicator: str, curr_date: str, look_back_days: i
     return _format_df(title, df[["date", indicator, "close", "settle", "source"]], max_rows=80)
 
 
-def _latest_by_date(path: str, table: str, date_col: str, where: str = "", params: Iterable = (), limit: int = 20) -> pd.DataFrame:
+def _latest_by_date(path: str, table: str, date_col: str, where: str = "", params: Iterable = (), limit: int = 20, *, as_of: str) -> pd.DataFrame:
     if not _table_exists(path, table):
         return pd.DataFrame()
     sql = f'select * from "{table}"'
     if where:
-        sql += f" where {where}"
+        sql += f" where ({where})"
+    sql += ' AND ' if where else ' WHERE '
+    sql += f"""length(replace("{date_col}", '-', ''))=8 AND replace("{date_col}", '-', '')<=?"""
     sql += f' order by "{date_col}" desc limit {int(limit)}'
-    return _read_sql(path, sql, params)
+    return _read_sql(path, sql, (*params, _fmt_date_for_tushare(as_of)[:8]))
 
 
 def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
     """Return commodity/futures context from Alan's local warehouses."""
+    if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
+    curr_date = _bound_date(curr_date)
+    if not curr_date:
+        return 'AS_OF_REQUIRED'
+    try:
+        req = route('', curr_date, symbol=ticker)
+    except ValueError:
+        return 'UNSUPPORTED_INSTRUMENT'
+    if active_request() and req['product']:
+        scope=active_request()
+        if scope.get('product')!=req['product']:return 'UNSUPPORTED_INSTRUMENT'
+        return json.dumps(research('',curr_date,symbol=scope.get('contract') or ticker,intent='commodity'),ensure_ascii=False)
+    if req['modules'] == ['equity']:
+        return statements(ticker, curr_date)
+    if req['modules'] == ['etf']:
+        return json.dumps(research('', curr_date, symbol=ticker), ensure_ascii=False)
     raw, product, metal = _normalize_symbol(ticker)
     sections = [
         f"# Alan business DB fundamentals/context for {ticker.upper()}\n"
@@ -332,53 +402,59 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
         "LME inventory",
         lambda: _format_df(
             "LME inventory",
-            _latest_by_date(metals_path, "v_lme_inventory_std", "date", "lower(metal)=?", (product,), 20),
+            _latest_by_date(metals_path, "v_lme_inventory_std", "date", "lower(metal)=?", (product,), 20, as_of=curr_date),
         ),
     ))
     sections.append(_safe_section(
         "CN inventory",
         lambda: _format_df(
             "CN inventory",
-            _latest_by_date(metals_path, "v_cn_inventory_std", "date", "upper(symbol)=? or lower(product) like ?", (metal, f"%{product}%"), 20),
+            _latest_by_date(metals_path, "v_cn_inventory_std", "date", "upper(symbol)=? or lower(product) like ?", (metal, f"%{product}%"), 20, as_of=curr_date),
         ),
     ))
     sections.append(_safe_section(
         "CFTC COT",
         lambda: _format_df(
             "CFTC COT",
-            _latest_by_date(metals_path, "v_cftc_cot_std", "date", "lower(market) like ?", (f"%{product}%",), 12),
+            _latest_by_date(metals_path, "v_cftc_cot_std", "date", "lower(market) like ?", (f"%{product}%",), 12, as_of=curr_date),
         ),
     ))
     sections.append(_safe_section(
         "Macro overlay",
         lambda: _format_df(
             "Macro overlay",
-            _latest_by_date(metals_path, "v_macro_overlay_std", "date", limit=10),
+            _latest_by_date(metals_path, "v_macro_overlay_std", "date", limit=10, as_of=curr_date),
         ),
     ))
     sections.append(_safe_section(
         "SHFE option chain",
         lambda: _format_df(
             "SHFE option chain",
-            _latest_by_date(shfe_path, "vw_shfe_option_chain_latest", "trade_date", "upper(metal)=?", (metal,), 40),
+            _latest_by_date(shfe_path, "vw_shfe_option_chain_latest", "trade_date", "upper(metal)=?", (metal,), 40, as_of=curr_date),
         ),
     ))
     return "\n\n".join(sections)
 
 
 def get_balance_sheet(ticker: str, freq: str = "quarterly", curr_date: Optional[str] = None) -> str:
-    return get_fundamentals(ticker, curr_date) + "\n\n# Note\nBalance-sheet-style context is mapped to warehouse inventory / market structure for commodity instruments."
+    if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
+    return statements(ticker, _bound_date(curr_date), 'balancesheet', annual=freq == 'annual')
 
 
 def get_cashflow(ticker: str, freq: str = "quarterly", curr_date: Optional[str] = None) -> str:
-    return get_fundamentals(ticker, curr_date) + "\n\n# Note\nCashflow-style context is mapped to positioning, inventories, and local market flow proxies for commodity instruments."
+    if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
+    return statements(ticker, _bound_date(curr_date), 'cashflow', annual=freq == 'annual')
 
 
 def get_income_statement(ticker: str, freq: str = "quarterly", curr_date: Optional[str] = None) -> str:
-    return get_fundamentals(ticker, curr_date) + "\n\n# Note\nIncome-statement-style context is mapped to macro/price/inventory drivers for commodity instruments."
+    if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
+    return statements(ticker, _bound_date(curr_date), 'income', annual=freq == 'annual')
 
 
 def get_news(ticker: str, start_date: str, end_date: str) -> str:
+    if active_request():
+        # News outside the admitted feeds is deliberately unavailable in scoped runs.
+        return 'LIMITED: no timestamp-certified news in local research scope'
     raw, product, metal = _normalize_symbol(ticker)
     path = _tushare_db()
     start, end = f"{start_date} 00:00:00", f"{end_date} 23:59:59"
@@ -414,6 +490,7 @@ def get_news(ticker: str, start_date: str, end_date: str) -> str:
 
 
 def get_global_news(curr_date: str, look_back_days: int = 7, limit: int = 5) -> str:
+    if active_request():return 'LIMITED: no timestamp-certified news in local research scope'
     curr = datetime.strptime(curr_date, "%Y-%m-%d")
     start = (curr - timedelta(days=int(look_back_days))).strftime("%Y-%m-%d")
     path = _tushare_db()

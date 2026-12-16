@@ -553,8 +553,15 @@ def _default_graph_runner(
         debug=False,
         config=config,
     )
+    from tradingagents.local_research import route, using_request
+    req = route('', pack['trade_date'], symbol=pack['product'], intent='options')
+    with using_request(req):
+        return _run_scoped_debate(graph, pack, checkpoint_dir)
+
+
+def _run_scoped_debate(graph, pack, checkpoint_dir):
     if checkpoint_dir is None:
-        final_state, decision = graph.propagate(pack["product"], pack["trade_date"])
+        final_state, decision = graph.propagate(pack["product"], pack["trade_date"], intent='options')
         return {"final_state": final_state, "decision": decision}
 
     past_context = graph.memory_log.get_past_context(pack["product"])

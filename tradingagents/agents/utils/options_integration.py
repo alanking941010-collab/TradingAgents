@@ -30,7 +30,14 @@ def is_options_analytics_symbol(symbol: str | None) -> bool:
     """Return True when a symbol can be analyzed by the SHFE options core."""
     if not symbol:
         return False
-    return normalize_product(symbol) in _OPTIONS_PRODUCTS
+    from tradingagents.local_research import active_request
+    scope = active_request()
+    product = normalize_product(symbol)
+    if scope is not None:
+        return ('options' in scope['modules'] and scope['product'] == product
+                and product in _OPTIONS_PRODUCTS)
+    # Compatibility for direct low-level option analyst/test invocations.
+    return product in _OPTIONS_PRODUCTS
 
 
 def augment_tools_for_options(

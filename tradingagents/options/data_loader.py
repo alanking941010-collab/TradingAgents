@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from typing import Iterable
 
@@ -79,6 +80,7 @@ def connect_shfe_ro(path: str | None = None) -> sqlite3.Connection:
     if not db_path.exists():
         raise FileNotFoundError(f"SHFE options database not found: {db_path}")
     con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True, timeout=15)
+    con.execute("PRAGMA query_only=ON")
     con.row_factory = sqlite3.Row
     return con
 
@@ -248,12 +250,28 @@ def load_option_chain_snapshot(
 ) -> OptionChainSnapshot:
     """Load a normalized SHFE option chain snapshot in read-only mode."""
     product = normalize_product(symbol)
+    from tradingagents.local_research import active_request
+    from tradingagents.local_research.request import admitted_symbol, day
+
+    scope = active_request()
+    month = None
+    if scope is not None:
+        if 'options' not in scope['modules'] or product != scope['product'] or not admitted_symbol(symbol):
+            raise ValueError('option chain outside requested asset')
+        if trade_date and day(trade_date) > scope['trade_date']:
+            raise ValueError('option request exceeds research date')
+        if not scope['as_of'].endswith('T23:59:59+08:00'):
+            raise ValueError('legacy daily chain cannot certify intraday availability')
+        trade_date = trade_date or scope['trade_date']
+        month = scope.get('contract')
     requested_trade_date = format_iso(trade_date)
     resolved_mode = date_mode or ("exact" if trade_date else "latest")
     lookup_mode = "asof" if resolved_mode == "latest" else resolved_mode
-    with connect_shfe_ro() as con:
+    with closing(connect_shfe_ro()) as con:
         trade_ymd, fallback_used = _latest_trade_date(con, product, trade_date, lookup_mode)
         rows = _query_options(con, product, trade_ymd, expiry)
+        if month:
+            rows = [row for row in rows if (row['underlying_symbol'] or '').upper().removesuffix('.SHF') == month.split('.')[0]]
         if not rows:
             raise ValueError(f"No SHFE option chain rows found for {product} trade_date={trade_date!r} expiry={expiry!r}")
         underlying_hint = _pick_underlying_symbol(rows, product)
@@ -263,6 +281,9 @@ def load_option_chain_snapshot(
             trade_ymd,
             underlying_hint,
         )
+        if month and (underlying_symbol.upper().removesuffix('.SHF') != month.split('.')[0]
+                      or format_ymd(underlying_price_trade_date) != trade_ymd):
+            raise ValueError('exact same-day underlying contract required')
         options = [
             OptionQuote(
                 trade_date=format_iso(row["trade_date"]),

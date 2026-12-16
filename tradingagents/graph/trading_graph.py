@@ -277,7 +277,35 @@ class TradingAgentsGraph:
         if updates:
             self.memory_log.batch_update_with_outcomes(updates)
 
-    def propagate(self, company_name, trade_date):
+    @staticmethod
+    def research_local(question, as_of, *, symbol=None, trade_date=None, intent='auto'):
+        """Offline evidence first. A missing account is never sent to a model."""
+        from tradingagents.local_research import research
+        return research(question, as_of, symbol=symbol, trade_date=trade_date, intent=intent)
+
+    def propagate(self, company_name, trade_date, *, question=None, intent='auto'):
+        """Keep the legacy two-argument interface. Bare metals mean commodity.
+
+        Pass an explicit option intent for the live options workflow. For a
+        question use the scoped local path, with no checkpoint, past memory or
+        live data calls. Only the original two-argument graph sends model data.
+        """
+        from tradingagents.local_research import route, using_request
+        if question is not None:
+            packet = self.research_local(question, trade_date, symbol=company_name, intent=intent)
+            return {'research': packet, 'final_trade_decision': 'LOCAL_RESEARCH_ONLY'}, None
+        try:
+            request = route('', trade_date, symbol=company_name, intent=intent)
+        except ValueError:
+            if intent!='auto':raise
+            # Preserve legacy international symbols, e.g. 7203.T, but never enable options.
+            request = route('', trade_date)
+        if 'portfolio' in request['modules']:
+            return {'research':self.research_local('',trade_date,symbol=company_name,intent=intent),'final_trade_decision':'LOCAL_RESEARCH_ONLY'},None
+        with using_request(request):
+            return TradingAgentsGraph._propagate_scoped(self, company_name, trade_date)
+
+    def _propagate_scoped(self, company_name, trade_date):
         """Run the trading agents graph for a company on a specific date.
 
         When ``checkpoint_enabled`` is set in config, the graph is recompiled
