@@ -34,6 +34,17 @@ def create_news_analyst(llm):
             + get_language_instruction()
         )
 
+        from tradingagents.local_research import active_request
+        scope = active_request()
+        if scope and any(m in scope['modules'] for m in ('equity','etf')):
+            tools = [get_news]
+            system_message = (
+                'Use get_news with the exact security code. This is a partial local structured disclosure feed. '
+                'Cite source, release date, report period and information cutoff. A forecast is not a final '
+                'result; a dividend proposal is not payment. Empty coverage does not establish absence of news. '
+                'Do not infer price causality or substitute global news.' + get_language_instruction()
+            )
+
         prompt = ChatPromptTemplate.from_messages(
             [
                 (

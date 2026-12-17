@@ -10,7 +10,7 @@ from contextlib import closing
 from functools import lru_cache
 from pathlib import Path
 
-from .store import _connect, _select, _ts
+from .store import _connect, _ts
 
 SCRIPTS = {
     "a-share-fundamental-valuation": "finance/a-share-fundamental-valuation/scripts/valuation_toolkit.py",
@@ -48,39 +48,35 @@ def _load(skill):
 
 
 def _equity(p, m):
-    # Trailing same-period YTD growth is historical, not a forward earnings forecast.
-    inc = p["data"]["income"]
-    val = p["data"]["valuation"]
-    q = inc["end_date"]
-    prior = str(int(q[:4]) - 1) + q[4:]
-    with closing(_connect("TUSHARE")) as db:
-        rows = _select(
-            db,
-            "raw_income",
-            "end_date,n_income_attr_p,coalesce(nullif(f_ann_date,''),ann_date) AS released",
-            "ts_code=? AND report_type='1' AND end_date=? AND coalesce(nullif(f_ann_date,''),ann_date)<=? AND length(coalesce(nullif(f_ann_date,''),ann_date))=8 AND (ann_date IS NULL OR ann_date<=?)",
-            (p["symbol"], prior, p["trade_date"], p["trade_date"]),
-            "released DESC,update_flag DESC,known_at DESC",
-            p,
-        )
+    data = p["data"]
+    fin = data["financials"]
+    val = data["valuation"]
+    growth = fin["ytd"]["parent_profit"]["yoy_pct"]
+    pe = val.get("pe_ttm")
+    if data["income"]["released"] > val["trade_date"]:
+        raise ValueError("financials published after price")
+    peg = m.peg(pe, growth) if pe and pe > 0 and growth and growth > 0 else None
+    annual = fin["annual_parent_profit"]
+    cap = val.get("market_cap_cny")
+    smooth = None
     if (
-        not rows
-        or not rows[0]["n_income_attr_p"]
-        or rows[0]["n_income_attr_p"] <= 0
-        or not val["pe_ttm"]
-        or val["pe_ttm"] <= 0
+        cap
+        and len(annual) >= 3
+        and all(int(a["year"]) - int(b["year"]) == 1 for a, b in zip(annual, annual[1:]))
     ):
-        raise ValueError("PEG not meaningful")
-    growth = 100 * (inc["n_income_attr_p"] / rows[0]["n_income_attr_p"] - 1)
-    return {
-        "method": "peg",
-        "period": q,
-        "prior": prior,
-        "ytd_net_profit_growth_pct": growth,
-        "historic_peg_proxy": m.peg(val["pe_ttm"], growth),
-        "known_at": rows[0]["known_at"],
-        "interpretation": "historical YTD growth only; not forward PEG or a fair price",
-    }
+        smooth = m.cape(cap, [row["amount"] for row in annual])
+    if peg is None and not smooth:
+        raise ValueError("no meaningful valuation proxy")
+    return dict(
+        method="peg+cape" if smooth and peg else "cape" if smooth else "peg",
+        period=fin["period"],
+        prior=fin["prior"],
+        ytd_net_profit_growth_pct=growth,
+        historic_peg_proxy=peg,
+        smoothed_pe=smooth,
+        known_at=max(data["statement_versions"]["known_at"], val["known_at"]),
+        interpretation="Historical YTD growth; simple annual profit average, not inflation adjusted or a price target",
+    )
 
 
 def _commodity(p, m):

@@ -370,8 +370,40 @@ def _latest_by_date(path: str, table: str, date_col: str, where: str = "", param
     return _read_sql(path, sql, (*params, _fmt_date_for_tushare(as_of)[:8]))
 
 
+def _security_window(ticker, requested):
+    """Separate the latest business day from the information cutoff.
+
+    A date in a scoped graph selects the business day. An explicit timestamp
+    may tighten, but never extend, the originating information cutoff.
+    """
+    if not admitted_symbol(ticker):
+        raise ValueError('instrument outside scope')
+    scope = active_request()
+    if not scope:
+        return route('',requested,symbol=ticker)
+    as_of=scope['as_of']
+    business=scope['trade_date']
+    if requested:
+        at=clock(requested)
+        business=min(business,at.strftime('%Y%m%d'))
+        if not re.fullmatch(r'\d{4}-?\d{2}-?\d{2}',str(requested).strip()):
+            as_of=min(as_of,at.isoformat())
+    return route('',as_of,symbol=ticker,trade_date=business)
+
+
 def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
-    """Return commodity/futures context from Alan's local warehouses."""
+    """Read securities evidence or commodity context according to the active request."""
+    if STOCK.fullmatch(str(ticker).strip().upper()):
+        if not curr_date and not active_request():
+            return 'AS_OF_REQUIRED'
+        try:
+            sec = _security_window(ticker,curr_date)
+        except ValueError:
+            return 'UNSUPPORTED_INSTRUMENT'
+        packet = research('',sec['as_of'],symbol=sec['symbol'],trade_date=sec['trade_date'])
+        if 'equity' in sec['modules']:
+            packet['statements']={k:packet['data'].get(k) for k in ('income','balancesheet','cashflow')}
+        return json.dumps(packet,ensure_ascii=False,allow_nan=False)
     if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
     curr_date = _bound_date(curr_date)
     if not curr_date:
@@ -436,22 +468,54 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
     return "\n\n".join(sections)
 
 
+def _security_statement(ticker, curr_date, table, freq):
+    if not curr_date and not active_request():
+        return 'AS_OF_REQUIRED'
+    try:
+        req = _security_window(ticker, curr_date)
+    except ValueError:
+        return 'UNSUPPORTED_INSTRUMENT'
+    return statements(ticker, req['as_of'], table, annual=freq == 'annual', trade_date=req['trade_date'])
+
+
 def get_balance_sheet(ticker: str, freq: str = "quarterly", curr_date: Optional[str] = None) -> str:
     if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
-    return statements(ticker, _bound_date(curr_date), 'balancesheet', annual=freq == 'annual')
+    return _security_statement(ticker, curr_date, 'balancesheet', freq)
 
 
 def get_cashflow(ticker: str, freq: str = "quarterly", curr_date: Optional[str] = None) -> str:
     if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
-    return statements(ticker, _bound_date(curr_date), 'cashflow', annual=freq == 'annual')
+    return _security_statement(ticker, curr_date, 'cashflow', freq)
 
 
 def get_income_statement(ticker: str, freq: str = "quarterly", curr_date: Optional[str] = None) -> str:
     if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
-    return statements(ticker, _bound_date(curr_date), 'income', annual=freq == 'annual')
+    return _security_statement(ticker, curr_date, 'income', freq)
 
 
 def get_news(ticker: str, start_date: str, end_date: str) -> str:
+    if STOCK.fullmatch(str(ticker).strip().upper()):
+        from tradingagents.local_research.securities import disclosures,financial_rows
+        try:
+            sec=_security_window(ticker,end_date)
+            start=day(start_date)
+            if start>sec['trade_date']:
+                return 'LIMITED: invalid disclosure window'
+            if sec['modules']!=['equity']:
+                return 'LIMITED: no certified ETF announcement feed'
+            with closing(_connect('TUSHARE')) as db:
+                try:
+                    history,ambiguous=financial_rows(db,sec,'income')
+                except sqlite3.Error:
+                    history,ambiguous={},set()
+                result=disclosures(db,sec,history,start)
+                if not history or ambiguous:result['missing_sources'].append('income')
+                result['status']='LIMITED' if result['missing_sources'] or not result['items'] else 'OK'
+                result['as_of']=sec['as_of']
+                result['symbol']=sec['symbol']
+                return json.dumps(result,ensure_ascii=False,allow_nan=False)
+        except (OSError,ValueError,sqlite3.Error):
+            return 'LIMITED: no admissible local disclosures'
     if active_request():
         # News outside the admitted feeds is deliberately unavailable in scoped runs.
         return 'LIMITED: no timestamp-certified news in local research scope'

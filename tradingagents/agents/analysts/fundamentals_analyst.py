@@ -37,8 +37,24 @@ def create_fundamentals_analyst(llm):
             + " Make sure to append a Markdown table at the end of the report to organize key points in the report, organized and easy to read."
             + " Use the available tools: `get_fundamentals` for comprehensive company analysis, `get_balance_sheet`, `get_cashflow`, and `get_income_statement` for specific financial statements."
             + options_analyst_instruction(state["company_of_interest"], "fundamentals")
-            + get_language_instruction(),
+            + get_language_instruction()
         )
+
+        from tradingagents.local_research import active_request
+        scope = active_request()
+        if scope and 'etf' in scope['modules']:
+            tools = [get_fundamentals]
+            system_message = (
+                'Use get_fundamentals with the exact ETF symbol. Report the benchmark, management fee, '
+                'requested trading day, price date, NAV date and release date. A null premium_pct means '
+                'unavailable. Label last_matched by date and never mix two dates. Do not use company statements.' + get_language_instruction()
+            )
+        elif scope and 'equity' in scope['modules']:
+            system_message += (
+                ' Start with get_fundamentals and the exact stock code. Distinguish YTD, single quarter and '
+                'TTM, publication and information cutoff, cash conversion, positive-multiple peer counts '
+                'and historical valuation. State missing inputs. Never imply a forward target from historical PEG.'
+            )
 
         prompt = ChatPromptTemplate.from_messages(
             [

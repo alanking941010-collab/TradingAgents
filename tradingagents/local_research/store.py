@@ -94,30 +94,16 @@ def _one(rows):
 
 
 def _statement(db, req, k, annual=False):
-    release = "coalesce(nullif(f_ann_date,''),ann_date)"
-    return _one(
-        _select(
-            db,
-            "raw_" + k,
-            "ts_code,end_date,update_flag," + release + " AS released," + FIELDS[k],
-            "ts_code=? AND report_type='1' AND end_date<=? AND "
-            + release
-            + "<=? AND length("
-            + release
-            + ")=8 AND (ann_date IS NULL OR ann_date<=?)"
-            + (" AND substr(end_date,5)='1231'" if annual else ""),
-            (req["symbol"], req["trade_date"], req["trade_date"], req["trade_date"]),
-            "end_date DESC,released DESC,update_flag DESC,known_at DESC",
-            req,
-        )
-    )
+    from .securities import statement
+
+    return statement(db, req, k, annual)
 
 
-def statements(code, as_of, only=None, annual=False):
+def statements(code, as_of, only=None, annual=False, *, trade_date=None):
     if not as_of:
         return "AS_OF_REQUIRED"
     try:
-        req = route("", as_of, symbol=code)
+        req = route("", as_of, symbol=code, trade_date=trade_date)
         if req["modules"] != ["equity"] or not STOCK.fullmatch(req["symbol"]):
             return "UNSUPPORTED_STATEMENT_ASSET"
         with closing(_connect("TUSHARE")) as db:
@@ -129,35 +115,6 @@ def statements(code, as_of, only=None, annual=False):
         )
     except (OSError, sqlite3.Error, ValueError):
         return "LIMITED: no admissible statements"
-
-
-def _stock(db, req, save):
-    s = req["symbol"]
-    save("price", _one(_ts(db, req, "daily", "close", s)))
-    save("valuation", _one(_ts(db, req, "daily_basic", "close,pe_ttm,pb", s)))
-    for k in FIELDS:
-        save(k, _statement(db, req, k))
-
-
-def _fund(db, req, save):
-    s = req["symbol"]
-    p = _one(_ts(db, req, "fund_daily", "close", s))
-    save("price", p)
-    n = _one(
-        _select(
-            db,
-            "raw_fund_nav",
-            "ts_code,nav_date,ann_date,unit_nav,update_flag",
-            "ts_code=? AND nav_date<=? AND length(ann_date)=8 AND ann_date<=? AND unit_nav>0",
-            (s, req["trade_date"], req["as_of"][:10].replace("-", "")),
-            "nav_date DESC,ann_date DESC,update_flag DESC,known_at DESC",
-            req,
-        )
-    )
-    save("nav", n)
-    if p and n and p["trade_date"] == n["nav_date"] == req["trade_date"] and p["close"] and p["close"] > 0:
-        return (p["close"] / n["unit_nav"] - 1) * 100
-    return None
 
 
 def future(db, req, save):
@@ -324,9 +281,13 @@ def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", ac
             limits.append(dbname + ":" + type(ex).__name__)
 
     if "equity" in modules:
-        collect("TUSHARE", _stock)
+        from .securities import stock
+
+        collect("TUSHARE", lambda db, r, add: stock(db, r, add, data, limits))
     if "etf" in modules:
-        data["premium_pct"] = collect("TUSHARE", _fund)
+        from .securities import fund
+
+        data["premium_pct"] = collect("TUSHARE", lambda db, r, add: fund(db, r, add, data, limits))
         if data["premium_pct"] is None:
             limits.append("NAV_SAME_DAY_REQUIRED")
     if "commodity" in modules:
