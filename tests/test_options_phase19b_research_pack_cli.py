@@ -107,4 +107,8 @@ def test_research_pack_cli_can_print_markdown_for_explicit_replay_pack(tmp_path,
     pack_path = outdir / "CU_2026-05-01_bull_call_spread_research_pack.json"
     pack = json.loads(pack_path.read_text(encoding="utf-8"))
     assert pack["selection_mode"] == "explicit_strategy_override"
-    assert pack["summary"]["replay_max_drawdown_cash"] == 1750
+    # Gross drawdown: 1,500 to -250. Entry costs cancel in the difference;
+    # exit charges: 2 * 5 fees + 5 * 0.005 * (2100 + 1150) slippage.
+    exit_cost = 2 * 5 + 5 * 0.005 * (2100 + 1150)
+    assert exit_cost == 91.25
+    assert pack["summary"]["replay_max_drawdown_cash"] == 1750 + exit_cost

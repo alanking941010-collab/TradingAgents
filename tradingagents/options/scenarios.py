@@ -32,8 +32,8 @@ def _parse_date(value: str) -> datetime:
 
 
 def _time_to_expiry(trade_date: str, expiry: str, days_forward: int) -> float:
-    days = (_parse_date(expiry) - _parse_date(trade_date)).days - int(days_forward)
-    return max(days, 0) / 365.0
+    from .sessions import term
+    return term(trade_date,expiry,days_forward)
 
 
 def _as_list(values: Iterable[float | int]) -> list[float | int]:
@@ -156,9 +156,11 @@ def build_option_strategy_scenarios(
     max_loss = strategy.get("max_loss")
     max_loss_cash = strategy.get("cash_risk", {}).get("max_loss_cash")
     initial_value = float(strategy.get("net_premium") or 0.0)
+    initial_t = _time_to_expiry(strategy["trade_date"], strategy["expiry"], 0)
+    if any(n<0 for n in time_grid):raise ValueError("negative session shock")
     for idx, (price_shock, iv_shock, days) in enumerate(product(price_grid, iv_grid, time_grid), start=1):
         scenario_underlying = float(strategy["underlying_price"]) * (1.0 + price_shock)
-        t = _time_to_expiry(strategy["trade_date"], strategy["expiry"], days)
+        t = max(0,round(initial_t*252)-days)/252
         leg_values = [
             _scenario_leg_value(leg, scenario_underlying, t, risk_free_rate, iv_shock, contract_multiplier)
             for leg in strategy["legs"]
@@ -203,7 +205,7 @@ def build_option_strategy_scenarios(
             strategy.get("margin", {}).get("margin_required_cash"),
         ),
         "assumptions": {
-            "model": "Black-76 futures option model",
+            "model": "Black-76 futures option model", "time_basis":"SHFE_sessions/252",
             "price_basis": "option close + futures close",
             "pnl_unit": "option_price_points_and_cash",
             "iv_shock_unit": "absolute_vol_points",

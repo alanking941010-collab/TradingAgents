@@ -168,7 +168,7 @@ def _local_ohlcv(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
     except ValueError:
         return pd.DataFrame()
     if scope or STOCK.fullmatch(req['symbol']) or req['contract']:
-        if req['product']:
+        if req['product'] or STOCK.fullmatch(req['symbol']):
             try:
                 req = _security_window(symbol, end_date)
             except ValueError:

@@ -39,7 +39,9 @@ def _create_shfe_options_fixture(db_path: Path) -> None:
                 ('20260501','CU2606P82000.SHF','铜看跌82000','CU','P',82000,'20260625','OPCU2606.SHF','OPCU2606.SHF','CU2606',1900,1880,1950,2150,1850,2100,2080,1100,2000,1500);
             """
         )
-        con.commit()
+        import datetime as dt
+        con.executescript("create table fixture_visibility(available); insert into fixture_visibility values('2026-05-01T15:00:00+08:00');create table trade_calendar(exchange,cal_date,is_open);")
+        con.executemany("insert into trade_calendar values('SHFE',?,?)",[(day.strftime('%Y%m%d'),int(day.weekday()<5)) for day in (dt.date(2026,5,1)+dt.timedelta(days=i) for i in range(180))]);con.commit()
     finally:
         con.close()
 

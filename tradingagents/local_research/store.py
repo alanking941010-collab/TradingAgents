@@ -58,6 +58,9 @@ def _stamp(raw):
         t = dt.datetime.fromisoformat(raw)
         if t.tzinfo is None:
             t = t.replace(tzinfo=CST)
+        # Requests have second precision. A fractional timestamp is not visible at the start of its second.
+        if t.microsecond:
+            t = t.replace(microsecond=0) + dt.timedelta(seconds=1)
         return t.astimezone(CST).isoformat(timespec="seconds")
     except (ValueError, TypeError):
         return None
@@ -166,7 +169,7 @@ def future(db, req, save, limits):
 
 def _options(db, req, save):
     terms = [req["product"], req["trade_date"]]
-    cond = "metal=? AND trade_date<=?"
+    cond = "metal=? AND trade_date=?"
     if req["contract"]:
         cond += " AND underlying_symbol=?"
         terms.append(req["contract"].split(".")[0])
@@ -195,15 +198,26 @@ def _options(db, req, save):
         v = None
     if v:
         v["basis"] = "futures close; volume-weighted precomputed IV, verify option leg bases separately"
-        if v["rv_term"] is not None:
-            v["spread_term_vp"] = 100 * (v["atm_iv"] - v["rv_term"])
+        # Legacy RV uses a rolling series; it is never the same-delivery spread numerator.
+        v["continuous_rv_diagnostic"] = {
+            "rv_term": v.pop("rv_term"),
+            "rv_cc_20d": v.pop("rv_cc_20d"),
+            "roll_risk": True,
+        }
         v["legs_verified"] = False
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='v_cst_option_daily'").fetchone():
+            dated = db.execute("SELECT 1 FROM sqlite_master WHERE name='v_cst_option_contracts'").fetchone()
+            extra = (
+                " AND o.updated_at_cst<=? AND c.updated_at_cst<=? AND (c.maturity_repaired_at_cst is null OR c.maturity_repaired_at_cst<=?)"
+                if dated
+                else ""
+            )
+            contracts = "v_cst_option_contracts" if dated else "option_contracts"
             legs = db.execute(
-                """SELECT o.price_basis,o.t_basis,count(*),sum(o.vol),sum(o.iv*o.vol),max(o.iv_calc_at_cst)
-                FROM v_cst_option_daily o JOIN option_contracts c ON c.ts_code=o.ts_code
+                f"""SELECT o.price_basis,o.t_basis,count(*),sum(o.vol),sum(o.iv*o.vol),max(o.iv_calc_at_cst)
+                FROM v_cst_option_daily o JOIN {contracts} c ON c.ts_code=o.ts_code
                 WHERE o.trade_date=? AND c.underlying_symbol=? AND c.metal=? AND o.iv IS NOT NULL
-                  AND abs(c.exercise_price-?)*1.0/ ? <=0.03 AND o.vol>0 AND o.iv_calc_at_cst<=?
+                  AND abs(c.exercise_price-?)*1.0/ ? <=0.03 AND o.vol>0 AND o.iv_calc_at_cst<=? {extra}
                 GROUP BY o.price_basis,o.t_basis""",
                 (
                     v["trade_date"],
@@ -212,6 +226,7 @@ def _options(db, req, save):
                     v["forward"],
                     v["forward"],
                     min(v["known_at"], req["as_of"]),
+                    *((v["known_at"],) * 3 if dated else ()),
                 ),
             ).fetchall()
             if len(legs) == 1:
@@ -228,6 +243,23 @@ def _options(db, req, save):
                     v["basis"] = "option close + futures close; trading days / 252"
         if not v["legs_verified"]:
             v.pop("spread_term_vp", None)
+    if v and db.execute("select 1 from sqlite_master where name='v_cst_contract_realized_vol'").fetchone():
+        hf = _select(
+            db,
+            "v_cst_contract_realized_vol",
+            "contract,trade_date,rv,rv_cont,annualization,bar_count",
+            "contract=? and trade_date=? and freq='rv_5min' and session_status='complete' and annualization=252",
+            (v["underlying_symbol"], req["trade_date"]),
+            "known_at desc",
+            req,
+            stamp="calc_at_cst",
+            limit=2,
+        )
+        if len(hf) == 1 and hf[0]["rv"] is not None and hf[0]["rv"] >= 0:
+            hf[0]["basis"] = (
+                "one session, 5min total including jumps; rv_cont excludes breaks; not tenor matched"
+            )
+            save("intraday_contract_rv", hf[0])
     save("volatility", v)
 
 
@@ -244,11 +276,28 @@ def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", ac
             return
         data[key] = row
         sources.append(dict(source=row["source"], known_at=row["known_at"], field=key))
+        if row.get("trade_date"):
+            sources[-1]["business_day"] = row["trade_date"]
         if row.get("trade_date") and row["trade_date"] != req["trade_date"]:
             limits.append("PRIOR_DATE:" + key + ":" + row["trade_date"])
 
     def result(state):
-        return dict(req, status=state, data=data, limits=limits, sources=sources)
+        from .identity import digest, encoded
+
+        return dict(
+            req,
+            status=state,
+            data=data,
+            limits=limits,
+            sources=sources,
+            vintage={
+                "mode": "retrospective"
+                if req["as_of"][:10].replace("-", "") > req["trade_date"]
+                else "as_known",
+                "source_versions_sha256": digest(encoded([sources, data])),
+                "first_publication_proven": False,
+            },
+        )
 
     if account is not None:
         if "portfolio" not in modules:
@@ -327,6 +376,24 @@ def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", ac
                 limits.append("FORWARD_CLOSE_MISMATCH")
             if v and any(x in limits for x in ("UNALIGNED_CONTRACT_OR_DAY", "FORWARD_CLOSE_MISMATCH")):
                 v.pop("spread_term_vp", None)
+            elif v and v["legs_verified"] and f["trade_date"] == req["trade_date"]:
+                from .commodity import matched_rv
+
+                rv = collect("TUSHARE", lambda db, r, add: matched_rv(db, r, f, int(v["term_trading_days"])))
+                if rv:
+                    save("contract_rv", rv)
+                    v["rv_term"] = rv["value"]
+                    v["spread_term_vp"] = 100 * (v["atm_iv"] - rv["value"])
+                    v["rv_source"] = rv["contract"]
+                    v["comparison_basis"] = "same delivery and number of past sessions, not a forecast"
+                    v["spread_known_at"] = max(rv["known_at"], v["known_at"], f["known_at"])
+                else:
+                    limits.append("MATCHED_TENOR_RV_UNAVAILABLE")
+        if (
+            re.search("波动率|历史波动|实现波动|RV", req["question"], re.I)
+            and "realized_volatility" not in data
+        ):
+            limits.append("REALIZED_WINDOW_UNAVAILABLE")
     elif "options" in modules:
         limits.append("EQUITY_OPTION_ADAPTER_REQUIRED")
     return result("LIMITED" if limits or not sources else "OK")

@@ -30,13 +30,13 @@ def test_replay_sorts_review_dates_chronologically_before_summary_and_drawdown(s
 
     summary = replay["summary"]
     assert summary["final_trade_date"] == "2026-05-11"
-    assert summary["final_pnl_cash"] == pytest.approx(-250)
+    assert summary["final_pnl_cash"] == pytest.approx(-250-107.5-91.25)
     assert summary["post_trade_review"]["outcome"] == "loss_making"
 
     performance = replay["performance_summary"]
     assert [row["trade_date"] for row in performance["pnl_path"]] == ["2026-05-01", "2026-05-06", "2026-05-11"]
-    assert performance["final_pnl_cash"] == pytest.approx(-250)
-    assert performance["max_drawdown_cash"] == pytest.approx(1750)
+    assert performance["final_pnl_cash"] == pytest.approx(-250-107.5-91.25)
+    assert performance["max_drawdown_cash"] == pytest.approx(1750+91.25)
 
 
 def test_replay_rejects_review_dates_before_entry_date(shfe_options_db):

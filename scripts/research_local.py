@@ -25,6 +25,8 @@ def main():
     p.add_argument("--state-dir", type=Path, help="Private local checkpoint directory outside the repository")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--note", help="Private task note, not exported")
+    p.add_argument("--alpha-purpose", choices=("inspection", "point_in_time"), default="inspection")
+    p.add_argument("--decision-time", default="15:00:00")
     a = p.parse_args()
     if (a.note is not None or a.resume) and not a.state_dir:
         p.error("--state-dir required")
@@ -51,7 +53,9 @@ def main():
 
             packet = persist(packet, a.state_dir, resume=a.resume, note=a.note)
         if a.alpha_snapshot:
-            packet["snapshot"] = export_panel(packet, a.alpha_snapshot, a.window)
+            packet["snapshot"] = export_panel(
+                packet, a.alpha_snapshot, a.window, purpose=a.alpha_purpose, decision_time=a.decision_time
+            )
         if a.format == "ta-brief":
             print(render_brief(packet))
         else:

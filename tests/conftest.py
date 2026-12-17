@@ -77,6 +77,14 @@ def shfe_options_db(tmp_path, monkeypatch):
                 ('20260501','CU2607P80000.SHF','铜看跌80000','CU','P',80000,'20260725','OPCU2607.SHF','OPCU2607.SHF','CU2607',2100,2050,2200,2400,2000,2300,2280,800,1900,1600);
             """
         )
+        # Explicit dated offline source and synthetic exchange calendar, independent of production.
+        import datetime as dt
+        con.executescript("""create table fixture_visibility(available text);
+        insert into fixture_visibility values('2026-05-01T15:00:00+08:00');
+        create table trade_calendar(exchange,cal_date,is_open);
+        insert into futures_daily select trade_date,'CU2607.SHF',pre_close,pre_settle,open,high,low,81200,81100,change1,change2,vol,amount,oi from futures_daily where ts_code='CU2606.SHF';""")
+        dates=[dt.date(2026,5,1)+dt.timedelta(days=n) for n in range(250)]
+        con.executemany("insert into trade_calendar values('SHFE',?,?)",[(d.strftime('%Y%m%d'),int(d.weekday()<5 and d.strftime('%Y%m%d') not in ('20260504','20260505','20260507','20260508'))) for d in dates])
         con.commit()
     finally:
         con.close()

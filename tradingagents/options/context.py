@@ -40,7 +40,10 @@ class OptionAnalysisContext:
         expiry: str | None = None,
         risk_free_rate: float | None = None,
     ) -> tuple[Any, ...]:
+        from tradingagents.local_research import active_request
+        scope=active_request() or {}
         return _none_safe_tuple((
+            scope.get("task_id"),scope.get("as_of"),scope.get("contract"),
             symbol or self.symbol,
             self.trade_date if trade_date is None else trade_date,
             self.expiry if expiry is None else expiry,
@@ -82,7 +85,10 @@ class OptionAnalysisContext:
         min_credit_pct_of_wing_width: float | None = None,
         max_bid_ask_spread_pct: float | None = None,
     ) -> tuple[Any, ...]:
+        from tradingagents.local_research import active_request
+        scope=active_request() or {}
         return _none_safe_tuple((
+            scope.get("task_id"),scope.get("as_of"),scope.get("contract"),
             symbol or self.symbol,
             strategy_type,
             self.trade_date if trade_date is None else trade_date,

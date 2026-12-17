@@ -29,8 +29,8 @@ def _parse_date(value: str) -> date:
 
 
 def _time_to_expiry(trade_date: str, maturity_date: str) -> float:
-    days = (_parse_date(maturity_date) - _parse_date(trade_date)).days
-    return max(days, 0.5) / 365.0
+    from .sessions import term
+    return term(trade_date,maturity_date)
 
 
 def _safe_ratio(numerator: float, denominator: float) -> float | None:
@@ -48,26 +48,14 @@ def _wall(rows: list[OptionQuote], option_type: str) -> WallLevel:
 def _enrich(snapshot: OptionChainSnapshot, risk_free_rate: float) -> list[EnrichedOptionQuote]:
     enriched: list[EnrichedOptionQuote] = []
     for quote in snapshot.options:
-        t = _time_to_expiry(snapshot.trade_date, quote.maturity_date)
-        price = quote.mid_price
-        iv = implied_volatility(
-            price,
-            snapshot.underlying_price,
-            quote.strike,
-            t,
-            risk_free_rate,
-            quote.call_put,
-        )
-        greeks = black76_greeks(snapshot.underlying_price, quote.strike, t, risk_free_rate, iv, quote.call_put) if iv else None
-        if greeks:
-            signed = 1.0 if quote.call_put == "C" else -1.0
-            # GEX approximation per 1% futures move. Contract multiplier is not
-            # embedded here yet; use it as a relative concentration metric.
-            gex = signed * greeks.gamma * quote.open_interest * snapshot.underlying_price * snapshot.underlying_price * 0.01
-            dex = signed * greeks.delta * quote.open_interest * snapshot.underlying_price
-        else:
-            gex = None
-            dex = None
+        t = quote.term_sessions/252 if quote.term_sessions is not None else _time_to_expiry(snapshot.trade_date,quote.maturity_date)
+        forward=quote.paired_forward
+        if forward is None and quote.term_sessions is None and quote.underlying_symbol==snapshot.underlying_symbol.split('.')[0]:forward=snapshot.underlying_price
+        iv=implied_volatility(quote.mid_price,forward,quote.strike,t,risk_free_rate,quote.call_put) if forward and quote.mid_price and t>0 else None
+        greeks=black76_greeks(forward,quote.strike,t,risk_free_rate,iv,quote.call_put) if iv and forward else None
+        signed=1.0 if quote.call_put=='C' else -1.0
+        gex=signed*greeks.gamma*quote.open_interest*forward**2*.01 if greeks and forward else None
+        dex=signed*greeks.delta*quote.open_interest*forward if greeks and forward else None
         enriched.append(
             EnrichedOptionQuote(
                 quote=quote,
@@ -87,17 +75,20 @@ def _atm_iv(snapshot: OptionChainSnapshot, enriched: list[EnrichedOptionQuote]) 
         return None
     nearest_expiry = min(row.quote.maturity_date for row in rows)
     expiry_rows = [row for row in rows if row.quote.maturity_date == nearest_expiry]
-    nearest_strike = min({row.quote.strike for row in expiry_rows}, key=lambda k: abs(k - snapshot.underlying_price))
+    nearest_strike = min({row.quote.strike for row in expiry_rows}, key=lambda k: (abs(k - (expiry_rows[0].quote.paired_forward or snapshot.underlying_price)), k))
     atm_rows = [row.implied_volatility for row in expiry_rows if row.quote.strike == nearest_strike and row.implied_volatility is not None]
     return mean(atm_rows) if atm_rows else None
 
 
 def _term_structure(enriched: list[EnrichedOptionQuote]) -> dict[str, float]:
-    grouped: dict[str, list[float]] = defaultdict(list)
-    for row in enriched:
-        if row.implied_volatility is not None:
-            grouped[row.quote.maturity_date].append(row.implied_volatility)
-    return {maturity: mean(values) for maturity, values in grouped.items() if values}
+    grouped=defaultdict(list)
+    for r in enriched:
+        if r.implied_volatility is not None and r.quote.paired_forward:grouped[r.quote.maturity_date].append(r)
+    result={}
+    for d,rows in grouped.items():
+        k=min((r.quote.strike for r in rows),key=lambda k:(abs(k-rows[0].quote.paired_forward),k))
+        result[d]=mean(r.implied_volatility for r in rows if r.quote.strike==k)
+    return result
 
 
 def _delta_iv_at_target(
@@ -258,15 +249,16 @@ def _vol_surface(
     buckets: dict[str, dict[str, dict[str, float | int | None]]] = {}
     for expiry in expiries:
         expiry_rows = [row for row in rows if row.quote.maturity_date == expiry]
+        forward=expiry_rows[0].quote.paired_forward or snapshot.underlying_price
         strikes = sorted({row.quote.strike for row in expiry_rows})
-        atm_strike = min(strikes, key=lambda strike: (abs(strike - snapshot.underlying_price), strike))
-        otm_puts = [row for row in expiry_rows if row.quote.call_put == "P" and row.quote.strike < snapshot.underlying_price]
+        atm_strike = min(strikes, key=lambda strike: (abs(strike - forward), strike))
+        otm_puts = [row for row in expiry_rows if row.quote.call_put == "P" and row.quote.strike < forward]
         atm_rows = [row for row in expiry_rows if row.quote.strike == atm_strike]
-        otm_calls = [row for row in expiry_rows if row.quote.call_put == "C" and row.quote.strike > snapshot.underlying_price]
+        otm_calls = [row for row in expiry_rows if row.quote.call_put == "C" and row.quote.strike > forward]
         buckets[expiry] = {
-            "otm_put": _bucket_summary(otm_puts, snapshot.underlying_price * 0.97),
+            "otm_put": _bucket_summary(otm_puts, forward * 0.97),
             "atm": _bucket_summary(atm_rows, atm_strike),
-            "otm_call": _bucket_summary(otm_calls, snapshot.underlying_price * 1.03),
+            "otm_call": _bucket_summary(otm_calls, forward * 1.03),
         }
 
     nearest_expiry = expiries[0]
@@ -338,8 +330,9 @@ def _signed_gex_at_price(snapshot: OptionChainSnapshot, enriched: list[EnrichedO
     for row in enriched:
         if not row.implied_volatility:
             continue
+        adjusted=(row.quote.paired_forward or snapshot.underlying_price)*futures_price/snapshot.underlying_price
         greeks = black76_greeks(
-            futures_price,
+            adjusted,
             row.quote.strike,
             row.time_to_expiry,
             risk_free_rate,
@@ -347,7 +340,7 @@ def _signed_gex_at_price(snapshot: OptionChainSnapshot, enriched: list[EnrichedO
             row.quote.call_put,
         )
         signed = 1.0 if row.quote.call_put == "C" else -1.0
-        value += signed * greeks.gamma * row.quote.open_interest * futures_price * futures_price * 0.01
+        value += signed * greeks.gamma * row.quote.open_interest * adjusted * adjusted * 0.01
     return value
 
 
@@ -400,7 +393,7 @@ def analyze_option_chain(
         exposure=exposure,
         options=enriched,
         assumptions=[
-            "black76_futures_option_model",
+            "black76_futures_option_model", "SHFE_sessions/252", "per_delivery_forward; gamma flip uses parallel relative shocks",
             f"risk_free_rate={risk_free_rate:.4f}",
             "dealer_position_unknown",
             "GEX/DEX are scenario/concentration metrics inferred from exchange OI, not verified dealer inventory",

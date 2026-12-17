@@ -1043,17 +1043,10 @@ def run_analysis(checkpoint: bool = False):
         )
         update_display(layout, spinner_text, stats_handler=stats_handler, start_time=start_time)
 
-        # Initialize state and get graph args with callbacks
-        init_agent_state = graph.propagator.create_initial_state(
-            selections["ticker"], selections["analysis_date"]
-        )
-        # Pass callbacks to graph config for tool execution tracking
-        # (LLM tracking is handled separately via LLM constructor)
-        args = graph.propagator.get_graph_args(callbacks=[stats_handler])
-
-        # Stream the analysis
+        # Share the dated scope, memory namespace and checkpoint machinery with the Python API.
         trace = []
-        for chunk in graph.graph.stream(init_agent_state, **args):
+        final, _decision = graph.propagate(selections['ticker'], selections['analysis_date'])
+        for chunk in [final]:
             # Process all messages in chunk, deduplicating by message ID
             for message in chunk.get("messages", []):
                 msg_id = getattr(message, "id", None)
@@ -1154,7 +1147,7 @@ def run_analysis(checkpoint: bool = False):
 
         # Get final state and decision
         final_state = trace[-1]
-        decision = graph.process_signal(final_state["final_trade_decision"])
+        decision = _decision
 
         # Update all agent statuses to completed
         for agent in message_buffer.agent_status:

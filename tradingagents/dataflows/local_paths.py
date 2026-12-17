@@ -20,6 +20,8 @@ DEFAULT_TUSHARE_DB = "/mnt/e/star/data/tushare/tushare.db"
 
 def local_db_path(env_name: str, default: str) -> str:
     """Resolve a local DB path from env override, falling back to its default."""
+    if os.name=="nt" and default.startswith("/mnt/e/"):
+        default="E:/"+default[7:]
     return os.getenv(env_name, default)
 
 

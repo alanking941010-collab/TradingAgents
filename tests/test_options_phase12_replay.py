@@ -55,9 +55,11 @@ def test_option_strategy_replay_marks_entry_legs_and_pnl_over_review_dates(shfe_
     assert mark["trade_date"] == "2026-05-06"
     assert mark["underlying_price"] == pytest.approx(83000)
     assert mark["mark_value"] == pytest.approx(1300)
-    assert mark["pnl"] == pytest.approx(300)
-    assert mark["pnl_cash"] == pytest.approx(1500)
-    assert mark["pnl_pct_of_margin"] == pytest.approx(1500 / 5000)
+    # 1500 cash on the legs minus entry (107.5) and exit (157.5); hedge rounds to zero.
+    assert mark['option_only_pnl_cash'] == pytest.approx(1500)
+    assert mark['pnl'] == pytest.approx((1500-107.5-157.5)/5)
+    assert mark["pnl_cash"] == pytest.approx(1500-107.5-157.5)
+    assert mark["pnl_pct_of_margin"] == pytest.approx((1500-107.5-157.5) / 5000)
     assert [leg["ts_code"] for leg in mark["leg_marks"]] == ["CU2606C80000.SHF", "CU2606C82000.SHF"]
     assert mark["leg_marks"][0]["mark_price"] == pytest.approx(3600)
     assert mark["leg_marks"][1]["mark_price"] == pytest.approx(2300)
@@ -79,9 +81,9 @@ def test_option_strategy_replay_summary_and_post_trade_review(shfe_options_db):
 
     summary = replay["summary"]
     assert summary["review_count"] == 2
-    assert summary["final_pnl_cash"] == pytest.approx(1500)
-    assert summary["best_pnl_cash"] == pytest.approx(1500)
-    assert summary["worst_pnl_cash"] == pytest.approx(0)
+    assert summary["final_pnl_cash"] == pytest.approx(1500-107.5-157.5)
+    assert summary["best_pnl_cash"] == pytest.approx(1500-107.5-157.5)
+    assert summary["worst_pnl_cash"] == pytest.approx(-107.5)
     assert summary["best_trade_date"] == "2026-05-06"
     assert summary["worst_trade_date"] == "2026-05-01"
     assert summary["post_trade_review"]["outcome"] == "profitable"
@@ -103,6 +105,6 @@ def test_option_strategy_replay_tool_returns_parseable_json(shfe_options_db):
     })
     payload = json.loads(raw)
 
-    assert payload["summary"]["final_pnl_cash"] == pytest.approx(1500)
+    assert payload["summary"]["final_pnl_cash"] == pytest.approx(1500-107.5-157.5)
     assert payload["assumptions"]["replay_price_basis"] == "option close + futures close"
     assert payload["assumptions"]["post_trade_review"] is True

@@ -23,11 +23,20 @@ with f.open() as stream: rows=list(csv.DictReader(stream))
 assert len(rows)==manifest['rows'] and len(rows)>=2
 assert rows[0]['date']==manifest['first'] and rows[-1]['date']==manifest['last']
 assert [r['date'] for r in rows]==sorted(set(r['date'] for r in rows))
+purpose=manifest.get('purpose','inspection');assert purpose in ('inspection','point_in_time')
+assert manifest.get('point_in_time_verified',False)==(purpose=='point_in_time')
+late=0
 for r in rows:
+    d=r['date']; stamp=datetime.fromisoformat(r['observed_at_cst']);cut=datetime.fromisoformat(manifest['as_of'])
+    deadline=datetime.fromisoformat(f"{d[:4]}-{d[4:6]}-{d[6:]}T{manifest.get('decision_time_cst','15:00:00')}+08:00")
+    if stamp>deadline or deadline>cut:late+=1
     assert r['symbol']==manifest['asset'] and r['date']<=manifest['requested']
     assert datetime.fromisoformat(r['observed_at_cst'])<=datetime.fromisoformat(manifest['as_of'])
     assert math.isclose(float(r['close'])/float(r['pre_close'])-1,float(r['return_1d']),abs_tol=1e-12)
-print(json.dumps(dict(verified=True,offline=True,rows=len(rows),last=manifest['last'],sha256=manifest['sha256'],domain=task.domain)))
+if purpose=='point_in_time':
+    assert late==0 and manifest['requested_rows']==len(rows) and rows[-1]['date']==manifest['requested']
+assert late==manifest.get('late_rows',late)
+print(json.dumps(dict(verified=True,offline=True,purpose=purpose,late_rows=late,rows=len(rows),last=manifest['last'],sha256=manifest['sha256'],domain=task.domain)))
 """
 
 TA = r"""

@@ -53,7 +53,9 @@ def _equity(p, m):
     val = data["valuation"]
     growth = fin["ytd"]["parent_profit"]["yoy_pct"]
     pe = val.get("pe_ttm")
-    if data["income"]["released"] > val["trade_date"]:
+    if val["trade_date"] != p["trade_date"] or any(
+        x[2] > val["trade_date"] for x in data["statement_versions"]["rows"]
+    ):
         raise ValueError("financials published after price")
     peg = m.peg(pe, growth) if pe and pe > 0 and growth and growth > 0 else None
     annual = fin["annual_parent_profit"]
@@ -85,7 +87,12 @@ def _commodity(p, m):
     f = p["data"]["future"]
     with closing(_connect("TUSHARE")) as db:
         rows = _ts(db, p, "fut_daily", "oi", f["ts_code"], 60)
-    if len(rows) < 10 or rows[0]["trade_date"] != f["trade_date"] or rows[0]["oi"] != f["oi"]:
+    if (
+        f["trade_date"] != p["trade_date"]
+        or len(rows) < 10
+        or rows[0]["trade_date"] != f["trade_date"]
+        or rows[0]["oi"] != f["oi"]
+    ):
         raise ValueError("not aligned")
     if len({r["trade_date"] for r in rows}) != len(rows):
         raise ValueError("duplicate contract dates")
@@ -110,6 +117,7 @@ def _options(p, m):
     v = p["data"]["volatility"]
     if (
         any(k in p["limits"] for k in ("UNALIGNED_CONTRACT_OR_DAY", "FORWARD_CLOSE_MISMATCH"))
+        or v["trade_date"] != p["trade_date"]
         or v.get("leg_basis") != "close"
         or not v.get("legs_verified")
     ):

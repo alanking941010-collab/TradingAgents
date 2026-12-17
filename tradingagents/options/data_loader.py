@@ -5,10 +5,11 @@ from __future__ import annotations
 import sqlite3
 from contextlib import closing
 from pathlib import Path
-from typing import Iterable
 
 from tradingagents.dataflows import local_paths
 from tradingagents.options.models import OptionChainSnapshot, OptionQuote
+
+from .sessions import after, sessions, ymd
 
 SHFE_OPTIONS_DB_ENV = local_paths.SHFE_OPTIONS_DB_ENV
 DEFAULT_SHFE_OPTIONS_DB = local_paths.DEFAULT_SHFE_OPTIONS_DB
@@ -195,51 +196,99 @@ def _query_options(
                {ask_select}
         from vw_shfe_option_chain_latest o
         {join_clause}
-        where {' and '.join(filters)}
+        where {" and ".join(filters)}
         order by o.maturity_date, o.strike, o.call_put
     """
     return con.execute(sql, params).fetchall()
 
 
-def _pick_underlying_symbol(rows: Iterable[sqlite3.Row], product: str) -> str:
-    counts: dict[str, int] = {}
-    for row in rows:
-        symbol = row["underlying_symbol"] or product
-        counts[symbol] = counts.get(symbol, 0) + 1
-    if not counts:
-        return f"{product}.SHF"
-    return max(counts.items(), key=lambda item: item[1])[0]
+def _dated(con, product, requested, mode, expiry, month, cut):
+    """Use the entire dated warehouse. Structured daily fixture tables are supported offline."""
+    from tradingagents.local_research.store import _stamp
+
+    con.create_function("observed", 1, _stamp, deterministic=True)
+    full = _table_exists(con, "v_cst_option_daily") and _table_exists(con, "v_cst_option_contracts")
+    if full:
+        source = "v_cst_option_daily+v_cst_option_contracts"
+        sql = """select o.trade_date,o.ts_code,c.metal,c.call_put,c.exercise_price as strike,c.maturity_date,c.underlying_symbol,o.close,o.settle,o.vol as volume,o.oi as open_interest,o.updated_at_cst as quoted,c.updated_at_cst as metadata,c.maturity_repaired_at_cst as repaired
+        from v_cst_option_daily o join v_cst_option_contracts c on c.ts_code=o.ts_code
+        where c.exchange='SHFE' and c.metal=? and o.trade_date<=? and o.trade_date<=c.maturity_date and (c.list_date is null or c.list_date<=o.trade_date)"""
+        if requested and mode == "exact":
+            sql += " and o.trade_date=?"
+        params = [product, requested or cut[:10].replace("-", "")]
+        if requested and mode == "exact":
+            params.append(requested)
+        if month:
+            sql += " and c.underlying_symbol=?"
+            params.append(month)
+        if expiry:
+            sql += " and c.maturity_date=?"
+            params.append(ymd(expiry))
+        sql += " and observed(o.updated_at_cst)<=? and observed(c.updated_at_cst)<=? and (c.maturity_repaired_at_cst is null or observed(c.maturity_repaired_at_cst)<=?)"
+        params.extend([cut] * 3)
+        if not requested or mode != "exact":
+            last = con.execute("select max(trade_date) from (" + sql + ")", params).fetchone()[0]
+            if not last:
+                raise ValueError("no visible quote day")
+            sql += " and o.trade_date=?"
+            params.append(last)
+        rows = [
+            dict(x)
+            for x in con.execute(sql + " order by c.maturity_date,c.exercise_price,c.call_put", params)
+        ]
+    else:
+        # Only an explicitly versioned offline table is admissible, never a latest-day view.
+        if not con.execute(
+            "select 1 from sqlite_master where type='table' and name='vw_shfe_option_chain_latest'"
+        ).fetchone() or not _table_exists(con, "fixture_visibility"):
+            raise ValueError("dated option history unavailable")
+        stamp = con.execute("select available from fixture_visibility").fetchone()[0]
+        if not stamp or stamp > cut:
+            raise ValueError("fixture not visible")
+        source = "fixture_visibility"
+        day, _ = _latest_trade_date(con, product, requested, mode)
+        rows = [
+            dict(x, quoted=stamp, metadata=stamp, repaired=None)
+            for x in _query_options(con, product, day, expiry)
+            if not month or x["underlying_symbol"] == month
+        ]
+    if not rows:
+        raise ValueError(f"No exact trade_date match found for {product} trade_date={requested}")
+    day = rows[0]["trade_date"]
+    if len({x["ts_code"] for x in rows}) != len(rows):
+        raise ValueError("ambiguous option quote")
+    if full and _table_exists(con, "v_cst_akshare_option_snapshot"):
+        quotes = {}
+        # An ingestion time is never an exchange quote timestamp.
+        field = (
+            "quote_time_cst" if "quote_time_cst" in _columns(con, "v_cst_akshare_option_snapshot") else "NULL"
+        )
+        for q in con.execute(
+            f"select contract_month,call_put,strike,bid,ask,updated_at_cst,{field} from v_cst_akshare_option_snapshot where metal=? and trade_date=? and observed(updated_at_cst)<=?",
+            (product, day, cut),
+        ):
+            k = (q[0], q[1], q[2])
+            quotes[k] = q if k not in quotes else None
+        for x in rows:
+            q = quotes.get((x["underlying_symbol"][-4:], x["call_put"], x["strike"]))
+            if q:
+                event = _stamp(q[6])
+                ingested = _stamp(q[5])
+                if event and ingested and event <= ingested and event[:10].replace("-", "") == day:
+                    x.update(bid=q[3], ask=q[4], book_at=event, book_observed=ingested)
+    return day, rows, source, full
 
 
-def _load_underlying_price(con: sqlite3.Connection, product: str, trade_ymd: str, underlying_symbol: str) -> tuple[str, float, str, str]:
-    candidates = []
-    if underlying_symbol:
-        u = underlying_symbol.upper().replace(".SHF", "")
-        candidates.extend([f"{u}.SHF", u])
-    candidates.extend([f"{product}.SHF", product])
-    seen = []
-    for item in candidates:
-        if item not in seen:
-            seen.append(item)
-    placeholders = ",".join("?" for _ in seen)
-    row = con.execute(
-        f"""
-        select trade_date, ts_code, close, settle
-        from futures_daily
-        where upper(ts_code) in ({placeholders}) and trade_date<=?
-        order by trade_date desc,
-                 case when upper(ts_code)=? then 0 when upper(ts_code)=? then 1 else 2 end
-        limit 1
-        """,
-        [s.upper() for s in seen] + [trade_ymd, seen[0].upper(), f"{product}.SHF"],
-    ).fetchone()
-    if not row:
-        raise ValueError(f"No underlying futures row found for {product}/{underlying_symbol} on or before {trade_ymd}")
-    price = row["close"] if row["close"] is not None and row["close"] > 0 else row["settle"]
-    basis = "close" if row["close"] is not None and row["close"] > 0 else "settle_fallback"
-    if price is None or price <= 0:
-        raise ValueError(f"Invalid underlying futures price for {row['ts_code']} on {row['trade_date']}")
-    return row["ts_code"], float(price), format_iso(row["trade_date"]), basis
+def _future_rows(db, und, day, cut, full):
+    from tradingagents.local_research.store import _stamp
+
+    name = "v_cst_futures_daily" if full else "futures_daily"
+    extra = ",updated_at_cst" if full else ""
+    query = "select close,settle" + extra + " from " + name + " where trade_date=? and ts_code=?"
+    rows = db.execute(query, (day, und + ".SHF")).fetchall()
+    if len(rows) != 1 or (full and (not _stamp(rows[0][2]) or _stamp(rows[0][2]) > cut)):
+        raise ValueError("exact visible same-day underlying contract required: " + und)
+    return rows[0]
 
 
 def load_option_chain_snapshot(
@@ -247,72 +296,125 @@ def load_option_chain_snapshot(
     trade_date: str | None = None,
     expiry: str | None = None,
     date_mode: str | None = None,
+    *,
+    as_of=None,
 ) -> OptionChainSnapshot:
-    """Load a normalized SHFE option chain snapshot in read-only mode."""
-    product = normalize_product(symbol)
+    import re
+    from datetime import datetime
+
     from tradingagents.local_research import active_request
-    from tradingagents.local_research.request import admitted_symbol, day
+    from tradingagents.local_research.request import CST, admitted_symbol, clock
 
     scope = active_request()
-    month = None
-    if scope is not None:
-        if 'options' not in scope['modules'] or product != scope['product'] or not admitted_symbol(symbol):
-            raise ValueError('option chain outside requested asset')
-        if trade_date and day(trade_date) > scope['trade_date']:
-            raise ValueError('option request exceeds research date')
-        if not scope['as_of'].endswith('T23:59:59+08:00'):
-            raise ValueError('legacy daily chain cannot certify intraday availability')
-        trade_date = trade_date or scope['trade_date']
-        month = scope.get('contract')
-    requested_trade_date = format_iso(trade_date)
-    resolved_mode = date_mode or ("exact" if trade_date else "latest")
-    lookup_mode = "asof" if resolved_mode == "latest" else resolved_mode
+    product = normalize_product(symbol)
+    if scope:
+        if "options" not in scope["modules"] or product != scope["product"] or not admitted_symbol(symbol):
+            raise ValueError("option chain outside requested asset")
+        if trade_date and ymd(trade_date) > scope["trade_date"]:
+            raise ValueError("option request exceeds research date")
+        trade_date = trade_date or scope["trade_date"]
+    requested = ymd(trade_date) if trade_date else None
+    mode = date_mode or ("exact" if requested else "latest")
+    if mode not in ("latest", "exact", "asof"):
+        raise ValueError("invalid date_mode")
+    if as_of is not None:
+        cut = clock(as_of).isoformat()
+    elif scope:
+        cut = scope["as_of"]
+    elif requested:
+        cut = clock(requested).isoformat()
+    else:
+        cut = datetime.now(CST).isoformat(timespec="seconds")
+    if scope:
+        cut = min(cut, scope["as_of"])
+    if requested and requested > cut[:10].replace("-", ""):
+        raise ValueError("business day exceeds cutoff")
+    match = re.search(r"(\d{4})(?:\.SHF)?$", symbol.upper())
+    month = product + match[1] if match else (scope.get("contract") or "").split(".")[0] if scope else None
     with closing(connect_shfe_ro()) as con:
-        trade_ymd, fallback_used = _latest_trade_date(con, product, trade_date, lookup_mode)
-        rows = _query_options(con, product, trade_ymd, expiry)
-        if month:
-            rows = [row for row in rows if (row['underlying_symbol'] or '').upper().removesuffix('.SHF') == month.split('.')[0]]
-        if not rows:
-            raise ValueError(f"No SHFE option chain rows found for {product} trade_date={trade_date!r} expiry={expiry!r}")
-        underlying_hint = _pick_underlying_symbol(rows, product)
-        underlying_symbol, underlying_price, underlying_price_trade_date, underlying_price_basis = _load_underlying_price(
-            con,
-            product,
-            trade_ymd,
-            underlying_hint,
-        )
-        if month and (underlying_symbol.upper().removesuffix('.SHF') != month.split('.')[0]
-                      or format_ymd(underlying_price_trade_date) != trade_ymd):
-            raise ValueError('exact same-day underlying contract required')
-        options = [
-            OptionQuote(
-                trade_date=format_iso(row["trade_date"]),
-                ts_code=row["ts_code"],
-                product=product,
-                call_put=(row["call_put"] or "").upper()[:1],
-                strike=float(row["strike"]),
-                maturity_date=format_iso(row["maturity_date"]),
-                underlying_symbol=row["underlying_symbol"] or underlying_symbol,
-                close=None if row["close"] is None else float(row["close"]),
-                settle=None if row["settle"] is None else float(row["settle"]),
-                volume=float(row["volume"] or 0.0),
-                open_interest=float(row["open_interest"] or 0.0),
-                source="shfe_options.db:vw_shfe_option_chain_latest",
-                bid=None if row["bid"] is None else float(row["bid"]),
-                ask=None if row["ask"] is None else float(row["ask"]),
+        con.execute("BEGIN")
+        day, rows, source, full = _dated(con, product, requested, mode, expiry, month, cut)
+        if sessions(con, after(day, -1), day, cut) != [day]:
+            raise ValueError("option date is not a SHFE session")
+        maturities = {}
+        forwards = {}
+        opts = []
+        known = []
+        if full:
+            stamp = con.execute(
+                "select max(updated_at_cst) from v_cst_trade_calendar where exchange='SHFE' and cal_date between ? and ?",
+                (day, max(r["maturity_date"] for r in rows)),
+            ).fetchone()[0]
+            if stamp:
+                known.append(stamp)
+        terms = {}
+        for r in rows:
+            und = r["underlying_symbol"]
+            exp = r["maturity_date"]
+            if not re.fullmatch(product + r"\d{2}(0[1-9]|1[0-2])", und or "") or not r[
+                "ts_code"
+            ].upper().startswith(und + r["call_put"]):
+                raise ValueError("ambiguous delivery identity")
+            if maturities.setdefault(exp, und) != und:
+                raise ValueError("ambiguous expiry delivery")
+            if exp not in terms:
+                terms[exp] = len(sessions(con, day, exp, cut))
+            if und not in forwards:
+                forwards[und] = _future_rows(con, und, day, cut, full)
+            f = forwards[und]
+            close, settle = f[:2]
+            known.extend(
+                v
+                for v in [
+                    r["quoted"],
+                    r["metadata"],
+                    r["repaired"],
+                    r.get("book_observed"),
+                    f[2] if full else None,
+                ]
+                if v
             )
-            for row in rows
-        ]
-    return OptionChainSnapshot(
-        product=product,
-        trade_date=format_iso(trade_ymd),
-        underlying_symbol=underlying_symbol,
-        underlying_price=underlying_price,
-        options=options,
-        source="shfe_options.db:futures_daily+vw_shfe_option_chain_latest",
-        requested_trade_date=requested_trade_date,
-        trade_date_mode=resolved_mode,
-        trade_date_fallback_used=fallback_used,
-        underlying_price_trade_date=underlying_price_trade_date,
-        underlying_price_basis=underlying_price_basis,
-    )
+            opts.append(
+                OptionQuote(
+                    trade_date=format_iso(day),
+                    ts_code=r["ts_code"],
+                    product=product,
+                    call_put=r["call_put"],
+                    strike=float(r["strike"]),
+                    maturity_date=format_iso(exp),
+                    underlying_symbol=und,
+                    close=r["close"],
+                    settle=r["settle"],
+                    volume=float(r["volume"] or 0),
+                    open_interest=float(r["open_interest"] or 0),
+                    source=source,
+                    bid=r.get("bid"),
+                    ask=r.get("ask"),
+                    futures_close=close,
+                    futures_settle=settle,
+                    term_sessions=terms[exp],
+                    book_at=r.get("book_at"),
+                )
+            )
+        front = maturities[min(maturities)]
+        f = forwards[front]
+        basis = "close" if f[0] and f[0] > 0 else "settle_fallback"
+        price = f[0] if basis == "close" else f[1]
+        if not price or price <= 0:
+            raise ValueError("invalid futures mark")
+        return OptionChainSnapshot(
+            product=product,
+            trade_date=format_iso(day),
+            underlying_symbol=front + ".SHF",
+            underlying_price=price,
+            options=opts,
+            source=source,
+            requested_trade_date=format_iso(requested),
+            trade_date_mode=mode,
+            trade_date_fallback_used=bool(requested and requested != day),
+            underlying_price_trade_date=format_iso(day),
+            underlying_price_basis=basis,
+            as_of=cut,
+            known_at=max(known),
+            forwards={k: dict(close=v[0], settle=v[1]) for k, v in forwards.items()},
+        )

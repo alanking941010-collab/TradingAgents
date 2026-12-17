@@ -317,6 +317,7 @@ class TradingAgentsGraph:
         state_dir=None,
         resume=False,
         note=None,
+        as_of=None,
     ):
         """Portfolio or explicitly local input never enters a model graph."""
         from copy import copy
@@ -326,7 +327,8 @@ class TradingAgentsGraph:
         if question is not None or account is not None or state_dir is not None or resume or note is not None:
             packet = self.research_local(
                 question or "",
-                trade_date,
+                as_of or trade_date,
+                trade_date=trade_date if as_of else None,
                 symbol=company_name,
                 intent=intent,
                 account=account,
@@ -337,9 +339,9 @@ class TradingAgentsGraph:
             )
             return {"research": packet, "final_trade_decision": "LOCAL_RESEARCH_ONLY"}, None
         try:
-            request = route("", trade_date, symbol=company_name, intent=intent, task=task)
+            request = route("", as_of or trade_date, trade_date=trade_date if as_of else None, symbol=company_name, intent=intent, task=task)
         except ValueError:
-            if intent != "auto":
+            if as_of is not None or intent != "auto":
                 raise
             request = route("", trade_date, task=task)
             from tradingagents.local_research.identity import identify

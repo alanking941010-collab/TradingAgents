@@ -53,14 +53,15 @@ def test_replay_performance_summary_tracks_path_distribution_and_drawdown(shfe_o
     assert performance["summary_type"] == "option_replay_performance_distribution"
     assert performance["review_count"] == 3
     assert performance["winning_mark_count"] == 1
-    assert performance["losing_mark_count"] == 1
-    assert performance["flat_mark_count"] == 1
-    assert performance["win_rate"] == pytest.approx(1 / 3)
-    assert performance["average_pnl_cash"] == pytest.approx((0 + 1500 - 250) / 3)
-    assert performance["final_pnl_cash"] == pytest.approx(-250)
-    assert performance["max_drawdown_cash"] == pytest.approx(1750)
+    assert performance["losing_mark_count"] == 2
+    assert performance["flat_mark_count"] == 0
+    assert performance["win_rate"] is None
+    assert performance["profitable_mark_fraction"] == pytest.approx(1 / 3)
+    assert performance["average_pnl_cash"] == pytest.approx((-107.5 + 1392.5 - 448.75) / 3)
+    assert performance["final_pnl_cash"] == pytest.approx(-250-107.5-91.25)
+    assert performance["max_drawdown_cash"] == pytest.approx(1750+91.25)
     assert performance["pnl_path"][0]["trade_date"] == "2026-05-01"
-    assert performance["pnl_path"][-1]["pnl_cash"] == pytest.approx(-250)
+    assert performance["pnl_path"][-1]["pnl_cash"] == pytest.approx(-250-107.5-91.25)
     assert all("iv_regime" in row for row in performance["pnl_path"])
     assert performance["iv_regime_breakdown"]
     assert sum(bucket["count"] for bucket in performance["iv_regime_breakdown"].values()) == 3
@@ -82,7 +83,7 @@ def test_strategy_report_includes_replay_performance_summary(shfe_options_db):
     )
 
     assert report["payloads"]["replay_performance_summary"]["summary_type"] == "option_replay_performance_distribution"
-    assert report["summary"]["replay_max_drawdown_cash"] == pytest.approx(1750)
+    assert report["summary"]["replay_max_drawdown_cash"] == pytest.approx(1750+91.25)
     assert "回放绩效分布" in report["markdown"]
 
 
@@ -103,5 +104,5 @@ def test_replay_tool_exposes_performance_summary(shfe_options_db):
     payload = json.loads(raw)
 
     assert payload["performance_summary"]["summary_type"] == "option_replay_performance_distribution"
-    assert payload["performance_summary"]["max_drawdown_cash"] == pytest.approx(1750)
+    assert payload["performance_summary"]["max_drawdown_cash"] == pytest.approx(1750+91.25)
     assert payload["assumptions"]["performance_distribution_included"] is True

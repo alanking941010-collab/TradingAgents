@@ -64,8 +64,9 @@ def test_research_pack_can_override_strategy_and_include_replay_performance(shfe
     assert pack["selected_strategy"] == "bull_call_spread"
     report = pack["payloads"]["selected_strategy_report"]
     assert report["payloads"]["replay_performance_summary"]["summary_type"] == "option_replay_performance_distribution"
-    assert pack["summary"]["replay_max_drawdown_cash"] == pytest.approx(1750)
-    assert pack["summary"]["replay_win_rate"] == pytest.approx(1 / 3)
+    assert pack["summary"]["replay_max_drawdown_cash"] == pytest.approx(1750+91.25)
+    assert pack["summary"]["replay_win_rate"] is None
+    assert pack["summary"]["profitable_mark_fraction"] == pytest.approx(1 / 3)
     assert "回放绩效分布" in pack["markdown"]
 
 

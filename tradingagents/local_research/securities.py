@@ -308,14 +308,19 @@ def disclosures(db, r, inc, start=None):
 
 def stock(db, r, save, data, limits):
     sym = r["symbol"]
-    prices = _ts(db, r, "daily", "close", sym)
+    prices = _ts(db, r, "daily", "close", sym, 2)
     price = prices[0] if prices else None
+    if len(prices) > 1 and prices[0]["trade_date"] == prices[1]["trade_date"]:
+        limits.append("AMBIGUOUS_STOCK_PRICE")
+        price = None
     save("price", price)
+    # Align *every* financial vintage to the valuation day, not only the most recent quarter.
+    statement_request = dict(r, trade_date=price["trade_date"]) if price else r
     histories = {}
     cut = r["trade_date"]
     for k in FIELDS:
         try:
-            h, bad = financial_rows(db, r, k)
+            h, bad = financial_rows(db, statement_request, k)
         except sqlite3.Error:
             h, bad = {}, set()
             limits.append("STATEMENT_SOURCE_UNAVAILABLE:" + k)
@@ -382,6 +387,9 @@ def stock(db, r, save, data, limits):
     save("valuation", val)
     vdate = val["trade_date"]
     prev = history[1:]
+    if len({x["trade_date"] for x in prev}) != len(prev):
+        limits.append("AMBIGUOUS_VALUATION_HISTORY")
+        prev = []
     past = {k: rank(val[k], [x[k] for x in prev]) for k in ("pe_ttm", "pb")}
     if len(prev) < 3:
         limits.append("INSUFFICIENT_HISTORY")
@@ -400,7 +408,7 @@ def stock(db, r, save, data, limits):
         value = val["total_mv"] * 10000
         val["market_cap_cny"] = value
         fin = data.get("financials")
-        if fin and data["income"]["released"] <= vdate:
+        if fin and all(row[2] <= vdate for row in data["statement_versions"]["rows"]):
             val["pe_from_statements"] = ratio(value, fin["ttm"]["parent_profit"])
         elif fin:
             limits.append("EARNINGS_AFTER_VALUATION")

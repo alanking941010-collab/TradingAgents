@@ -33,7 +33,7 @@ def render_brief(packet):
     )
 
 
-def export_panel(req, folder, window=60):
+def export_panel(req, folder, window=60, *, purpose="inspection", decision_time="15:00:00"):
     """A-share historical EOD example, for adapter verification only, not a trading backtest."""
     if (
         "snapshot_digest" in req
@@ -43,6 +43,11 @@ def export_panel(req, folder, window=60):
         or not 2 <= window <= 252
     ):
         raise ValueError("only a bounded public A-share price slice is enabled")
+    from datetime import time
+
+    if purpose not in ("inspection", "point_in_time") or time.fromisoformat(decision_time).tzinfo is not None:
+        raise ValueError("invalid export policy")
+    decision_time = time.fromisoformat(decision_time).isoformat(timespec="seconds")
     with closing(_connect("TUSHARE")) as db:
         rows = _ts(db, req, "daily", "close,pre_close", req["symbol"], window)
     if len(rows) < 2:
@@ -58,6 +63,18 @@ def export_panel(req, folder, window=60):
         for r in rows
     ):
         raise ValueError("incomplete prices")
+
+    def deadline(row):
+        day = row["trade_date"]
+        return f"{day[:4]}-{day[4:6]}-{day[6:]}T{decision_time}+08:00"
+
+    rejected = [x["trade_date"] for x in rows if x["known_at"] > deadline(x) or deadline(x) > req["as_of"]]
+    if purpose == "point_in_time" and (
+        rejected or len(rows) != window or rows[-1]["trade_date"] != req["trade_date"]
+    ):
+        raise ValueError(
+            f"PIT_WINDOW_REJECTED: {len(rejected)} unavailable by decision time; {len(rows)}/{window} rows"
+        )
     dest = Path(folder)
     dest.mkdir(parents=True, exist_ok=False)
     data = dest / "observations.csv"
@@ -84,7 +101,14 @@ def export_panel(req, folder, window=60):
         first=rows[0]["trade_date"],
         last=rows[-1]["trade_date"],
         sha256=hashlib.sha256(data.read_bytes()).hexdigest(),
-        use="snapshot inspection only; no row-level vintage guarantee",
+        purpose=purpose,
+        decision_time_cst=decision_time,
+        late_rows=len(rejected),
+        requested_rows=window,
+        point_in_time_verified=purpose == "point_in_time",
+        use="row visibility verified; no label/trade approval"
+        if purpose == "point_in_time"
+        else "inspection only; do not fit or predict",
     )
     config = {
         "data_path": "/input/observations.csv",

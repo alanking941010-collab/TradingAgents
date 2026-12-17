@@ -23,6 +23,16 @@ class OptionQuote:
     source: str
     bid: float | None = None
     ask: float | None = None
+    futures_close: float | None = None
+    futures_settle: float | None = None
+    term_sessions: int | None = None
+    book_at: str | None = None
+
+    @property
+    def paired_forward(self):
+        if self.price_basis=='close' and self.futures_close and self.futures_close>0:return self.futures_close
+        if self.price_basis=='settle_fallback' and self.futures_settle and self.futures_settle>0:return self.futures_settle
+        return None
 
     @property
     def price_basis(self) -> str:
@@ -80,6 +90,9 @@ class OptionChainSnapshot:
     trade_date_fallback_used: bool = False
     underlying_price_trade_date: str | None = None
     underlying_price_basis: str = "close"
+    known_at: str | None = None
+    as_of: str | None = None
+    forwards: dict = field(default_factory=dict)
 
     @property
     def option_price_basis(self) -> str:
@@ -95,6 +108,7 @@ class OptionChainSnapshot:
     @property
     def price_basis(self) -> dict[str, object]:
         return {
+            "as_of":self.as_of,"known_at":self.known_at,"delivery_forwards":self.forwards,"time_basis":"SHFE_sessions/252",
             "analysis_basis": "option close + futures close with explicit fallback metadata",
             "option_price_basis": self.option_price_basis,
             "underlying_price_basis": self.underlying_price_basis,

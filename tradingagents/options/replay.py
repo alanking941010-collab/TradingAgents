@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from datetime import datetime
+from statistics import median
 from typing import Any, Iterable
 
-from tradingagents.options.analytics import analyze_option_chain
-from tradingagents.options.data_loader import format_iso, load_option_chain_snapshot
+from tradingagents.local_research.request import active_request, admitted_symbol, clock, route, using_request
+from tradingagents.options.data_loader import format_iso
 from tradingagents.options.strategies import build_option_strategy_candidate
+
+from .hedge import replay_daily
 
 
 def _round(value: float | None, digits: int = 8) -> float | None:
@@ -42,73 +45,6 @@ def _as_review_dates(entry_date: str, review_dates: Iterable[str] | None) -> tup
     return input_dates, resolved_dates
 
 
-def _signed_multiplier(leg: dict[str, Any]) -> int:
-    return (1 if leg["side"] == "BUY" else -1) * int(leg.get("quantity") or 1)
-
-
-def _mark_leg(leg: dict[str, Any], quote_by_code: dict[str, Any], contract_multiplier: int) -> dict[str, Any]:
-    ts_code = str(leg["ts_code"])
-    row = quote_by_code.get(ts_code)
-    if row is None:
-        raise ValueError(f"Replay quote not found for entry leg {ts_code}")
-    mark_price = row.mid_price
-    if mark_price is None:
-        raise ValueError(f"Replay quote has no valid close/settle price for entry leg {ts_code}")
-    quantity = int(leg.get("quantity") or 1)
-    signed = _signed_multiplier(leg)
-    entry_price = float(leg.get("price") or 0.0)
-    mark_value = signed * float(mark_price)
-    entry_value = signed * entry_price
-    pnl = mark_value - entry_value
-    return {
-        "ts_code": ts_code,
-        "side": leg["side"],
-        "quantity": quantity,
-        "call_put": leg["call_put"],
-        "strike": leg["strike"],
-        "expiry": leg["expiry"],
-        "entry_price": entry_price,
-        "mark_price": float(mark_price),
-        "signed_entry_value": _round(entry_value, 4),
-        "signed_mark_value": _round(mark_value, 4),
-        "pnl": _round(pnl, 4),
-        "pnl_cash": _cash(pnl, contract_multiplier),
-    }
-
-
-def _mark_strategy(
-    *,
-    entry_strategy: dict[str, Any],
-    review_date: str,
-    expiry: str | None,
-) -> dict[str, Any]:
-    contract_multiplier = int(entry_strategy.get("contract_multiplier") or 1)
-    snapshot = load_option_chain_snapshot(entry_strategy["product"], trade_date=review_date, expiry=expiry)
-    quote_by_code = {row.ts_code: row for row in snapshot.options}
-    leg_marks = [_mark_leg(leg, quote_by_code, contract_multiplier) for leg in entry_strategy["legs"]]
-    mark_value = sum(float(row["signed_mark_value"] or 0.0) for row in leg_marks)
-    entry_value = float(entry_strategy.get("net_premium") or 0.0)
-    pnl = mark_value - entry_value
-    pnl_cash = _cash(pnl, contract_multiplier)
-    margin_required_cash = entry_strategy.get("margin", {}).get("margin_required_cash")
-    iv_context = _mark_iv_context(entry_strategy["product"], snapshot.trade_date, expiry)
-    return {
-        "trade_date": snapshot.trade_date,
-        "underlying_symbol": snapshot.underlying_symbol,
-        "underlying_price": snapshot.underlying_price,
-        "mark_value": _round(mark_value, 4),
-        "mark_value_cash": _cash(mark_value, contract_multiplier),
-        "entry_value": entry_value,
-        "entry_value_cash": _cash(entry_value, contract_multiplier),
-        "pnl": _round(pnl, 4),
-        "pnl_cash": pnl_cash,
-        "pnl_pct_of_entry_value": _round(pnl / abs(entry_value), 8) if entry_value else None,
-        "pnl_pct_of_margin": _round(pnl_cash / margin_required_cash, 8) if pnl_cash is not None and margin_required_cash else None,
-        "iv_context": iv_context,
-        "leg_marks": leg_marks,
-    }
-
-
 def _iv_regime(atm_iv: float | None) -> str:
     if atm_iv is None:
         return "unknown"
@@ -117,28 +53,6 @@ def _iv_regime(atm_iv: float | None) -> str:
     if atm_iv < 0.35:
         return "moderate_iv"
     return "high_iv"
-
-
-def _mark_iv_context(product: str, trade_date: str, expiry: str | None) -> dict[str, Any]:
-    try:
-        report = analyze_option_chain(product, trade_date=trade_date, expiry=expiry)
-    except Exception as exc:
-        return {
-            "atm_iv": None,
-            "iv_regime": "unknown",
-            "term_shape": None,
-            "risk_reversal_proxy": None,
-            "smile_curvature_proxy": None,
-            "error": str(exc),
-        }
-    surface = report.vol_surface or {}
-    return {
-        "atm_iv": _round(report.atm_iv),
-        "iv_regime": _iv_regime(report.atm_iv),
-        "term_shape": (surface.get("term_regime") or {}).get("shape"),
-        "risk_reversal_proxy": _round((surface.get("skew") or {}).get("risk_reversal_proxy")),
-        "smile_curvature_proxy": _round((surface.get("skew") or {}).get("smile_curvature_proxy")),
-    }
 
 
 def _post_trade_review(final_mark: dict[str, Any]) -> dict[str, Any]:
@@ -182,7 +96,7 @@ def _performance_summary(marks: list[dict[str, Any]]) -> dict[str, Any]:
     positive = [value for value in pnl_values if value > 0]
     negative = [value for value in pnl_values if value < 0]
     flat = [value for value in pnl_values if value == 0]
-    running_peak = pnl_values[0] if pnl_values else 0.0
+    running_peak = 0.0
     max_drawdown = 0.0
     pnl_path: list[dict[str, Any]] = []
     regime_buckets: dict[str, dict[str, Any]] = {}
@@ -208,8 +122,12 @@ def _performance_summary(marks: list[dict[str, Any]]) -> dict[str, Any]:
         )
         bucket["count"] += 1
         bucket["average_pnl_cash"] += pnl_cash
-        bucket["best_pnl_cash"] = pnl_cash if bucket["best_pnl_cash"] is None else max(float(bucket["best_pnl_cash"]), pnl_cash)
-        bucket["worst_pnl_cash"] = pnl_cash if bucket["worst_pnl_cash"] is None else min(float(bucket["worst_pnl_cash"]), pnl_cash)
+        bucket["best_pnl_cash"] = (
+            pnl_cash if bucket["best_pnl_cash"] is None else max(float(bucket["best_pnl_cash"]), pnl_cash)
+        )
+        bucket["worst_pnl_cash"] = (
+            pnl_cash if bucket["worst_pnl_cash"] is None else min(float(bucket["worst_pnl_cash"]), pnl_cash)
+        )
 
     for bucket in regime_buckets.values():
         if bucket["count"]:
@@ -224,15 +142,16 @@ def _performance_summary(marks: list[dict[str, Any]]) -> dict[str, Any]:
         "winning_mark_count": len(positive),
         "losing_mark_count": len(negative),
         "flat_mark_count": len(flat),
-        "win_rate": _round(len(positive) / count, 8) if count else None,
+        "win_rate": None,
+        "profitable_mark_fraction": _round(len(positive) / count, 8) if count else None,
         "average_pnl_cash": _round(sum(pnl_values) / count, 4) if count else None,
-        "median_pnl_cash": _round(sorted(pnl_values)[count // 2], 4) if count else None,
+        "median_pnl_cash": _round(median(pnl_values), 4) if count else None,
         "final_pnl_cash": _round(pnl_values[-1], 4) if pnl_values else None,
         "max_drawdown_cash": _round(max_drawdown, 4),
         "pnl_path": pnl_path,
         "iv_regime_breakdown": regime_buckets,
         "notes": [
-            "Performance distribution is based on deterministic mark-to-market replay of the same entry legs by ts_code.",
+            "Marks along one delta-hedged trade; not an independent-trade win rate.",
             "IV regime buckets are diagnostics from close-based implied volatility snapshots, not executable volatility quotes.",
         ],
     }
@@ -245,54 +164,118 @@ def build_option_strategy_replay(
     review_dates: Iterable[str] | None = None,
     expiry: str | None = None,
     risk_budget_cash: float | None = None,
+    *,
+    lots=1,
+    costs=None,
+    policy="auto",
+    as_of=None,
+    decision_time="15:00:00",
 ) -> dict[str, Any]:
-    """Replay an entry strategy over historical review dates using option close prices.
-
-    The entry structure is selected deterministically on ``entry_date``.  Each
-    review date marks the same entry legs by ``ts_code`` using Alan's default
-    trading-analysis basis: option close plus futures close.
-    """
-    entry_strategy = build_option_strategy_candidate(
-        symbol,
-        strategy_type=strategy_type,
-        trade_date=entry_date,
-        expiry=expiry,
-        risk_budget_cash=risk_budget_cash,
+    """Freeze the entry legs. Default to per-day visibility; explicit as_of is a retrospective audit."""
+    original, dates = _as_review_dates(entry_date, review_dates)
+    if len(set(dates)) != len(dates):
+        raise ValueError("duplicate review date")
+    scope = active_request()
+    if scope and (
+        not admitted_symbol(symbol)
+        or "options" not in scope["modules"]
+        or dates[-1].replace("-", "") > scope["trade_date"]
+    ):
+        raise ValueError("outside scoped replay")
+    if scope and as_of and clock(as_of) > clock(scope["as_of"]):
+        raise ValueError("replay exceeds cutoff")
+    symbol = (scope or {}).get("contract") or symbol
+    cut = clock(as_of or (format_iso(entry_date) + "T" + decision_time + "+08:00")).isoformat()
+    if scope:
+        cut = min(cut, scope["as_of"])
+    with using_request(route("", cut, trade_date=entry_date, symbol=symbol, intent="options")):
+        entry = build_option_strategy_candidate(
+            symbol,
+            strategy_type=strategy_type,
+            trade_date=entry_date,
+            expiry=expiry,
+            risk_budget_cash=risk_budget_cash,
+        )
+    ledger = replay_daily(
+        entry, dates, lots=lots, costs=costs, policy=policy, as_of=as_of, decision_time=decision_time
     )
-    contract_multiplier = int(entry_strategy.get("contract_multiplier") or 1)
-    input_review_dates, dates = _as_review_dates(entry_date, review_dates)
-    marks = [_mark_strategy(entry_strategy=entry_strategy, review_date=date, expiry=expiry) for date in dates]
-    performance_summary = _performance_summary(marks)
-    return {
-        "strategy_type": entry_strategy["strategy_type"],
-        "product": entry_strategy["product"],
-        "entry": {
-            "trade_date": entry_strategy["trade_date"],
-            "underlying_symbol": entry_strategy["underlying_symbol"],
-            "underlying_price": entry_strategy["underlying_price"],
-            "expiry": entry_strategy["expiry"],
-            "net_premium": entry_strategy["net_premium"],
-            "net_premium_cash": _cash(entry_strategy.get("net_premium"), contract_multiplier),
-            "margin_required_cash": entry_strategy.get("margin", {}).get("margin_required_cash"),
-            "risk_budget": entry_strategy.get("risk_budget"),
-            "legs": entry_strategy["legs"],
-        },
-        "input_review_dates": input_review_dates,
-        "resolved_review_dates": dates,
-        "marks": marks,
-        "summary": _summary(marks),
-        "performance_summary": performance_summary,
-        "assumptions": {
-            "replay_price_basis": "option close + futures close",
-            "entry_selection": "deterministic strategy structurer on entry_date",
-            "same_legs_marked_by_ts_code": True,
-            "post_trade_review": True,
-            "performance_distribution_included": True,
-            "review_date_ordering": "chronological",
-            "input_review_dates": input_review_dates,
-            "resolved_review_dates": dates,
-            "iv_regime_grouping": "close_based_atm_iv_diagnostic",
-            "fees_and_slippage_after_entry_modeled": False,
-            "date_order_days": [(_parse_date(date) - _parse_date(entry_date)).days for date in dates],
-        },
-    }
+    mult = ledger["multiplier"]
+    margin = entry.get("margin", {}).get("margin_required_cash")
+    margin = margin * lots if margin else None
+    marks = []
+    initial = None
+    leg_total = 0.0
+    for day in ledger["days"]:
+        value = sum(x["lots"] * x["price"] for x in day["legs"])
+        if initial is None:
+            initial = value
+        net = day["cumulative_net"]
+        leg_total += day["options_pnl"]
+        data = [dict(x, mark_price=x["price"]) for x in day["legs"]]
+        iv = sum(row["iv"] for row in data) / len(data)
+        marks.append(
+            dict(
+                trade_date=day["date"],
+                underlying_symbol=entry["underlying_symbol"],
+                underlying_price=day["forward"],
+                mark_value=value,
+                mark_value_cash=value * mult,
+                entry_value=initial,
+                entry_value_cash=initial * mult,
+                pnl=net / mult,
+                pnl_cash=net,
+                pnl_pct_of_margin=net / margin if margin else None,
+                option_only_pnl_cash=leg_total,
+                leg_marks=data,
+                iv_context=dict(atm_iv=None, leg_mean_iv=iv, iv_regime=_iv_regime(iv)),
+                basis=day["basis"],
+            )
+        )
+    selected = [x for x in marks if x["trade_date"] in dates]
+    summary = _summary(selected)
+    summary.update(
+        net_after_costs=True,
+        closed=ledger["closed"],
+        mode=ledger["mode"],
+        gross_cny=ledger["gross_cny"],
+        cost_cny=ledger["cost_cny"],
+    )
+    basis_used = sorted({d["basis"] for d in ledger["days"]})
+    return dict(
+        strategy_type=entry["strategy_type"],
+        product=entry["product"],
+        entry=dict(
+            trade_date=entry["trade_date"],
+            underlying_symbol=entry["underlying_symbol"],
+            underlying_price=ledger["days"][0]["forward"],
+            expiry=entry["expiry"],
+            net_premium=initial,
+            net_premium_cash=initial * mult,
+            margin_required_cash=margin,
+            risk_budget=entry.get("risk_budget"),
+            legs=entry["legs"],
+            execution_legs=ledger["days"][0]["legs"],
+        ),
+        input_review_dates=original,
+        resolved_review_dates=dates,
+        marks=selected,
+        summary=summary,
+        performance_summary=_performance_summary(marks),
+        hedged_ledger=ledger,
+        assumptions=dict(
+            replay_price_basis="option close + futures close"
+            if basis_used == ["close"]
+            else "+".join(basis_used),
+            entry_selection="fixed legs selected on entry date, closing-mark simulation",
+            same_legs_marked_by_ts_code=True,
+            post_trade_review=True,
+            performance_distribution_included=True,
+            review_date_ordering="chronological",
+            input_review_dates=original,
+            resolved_review_dates=dates,
+            iv_regime_grouping="leg_mean_iv",
+            fees_and_slippage_after_entry_modeled=True,
+            hedge="nearest whole futures lot at entry and each close, flat at exit",
+            date_order_days=[(_parse_date(d) - _parse_date(entry_date)).days for d in dates],
+        ),
+    )

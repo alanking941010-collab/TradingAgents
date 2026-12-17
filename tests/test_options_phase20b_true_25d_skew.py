@@ -32,7 +32,8 @@ def _insert_exact_25_delta_quotes(db_path, *, put_iv: float = 0.31, call_iv: flo
 
     futures_price = 80500.0
     risk_free_rate = 0.015
-    time_to_expiry = 55 / 365
+    with sqlite3.connect(db_path) as db:
+        time_to_expiry = db.execute("select count(*) from trade_calendar where is_open=1 and cal_date>'20260501' and cal_date<='20260625'").fetchone()[0]/252
     put_strike = _strike_for_black76_delta(
         futures_price=futures_price,
         time_to_expiry=time_to_expiry,

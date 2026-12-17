@@ -87,7 +87,7 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     q = str(question).strip()
     z = re.sub(r"\s+", "", q.upper())
     focus = re.sub(r"(?:不要|只字不提|不查|不看|排除|不含|不考虑|不分析)(?:期权|IV|波动率)", "", z)
-    focus = re.sub(r"(?:历史|实现|已实现|实际|期货|标的|价格|收盘)波动率", "", focus)
+    focus = re.sub(r"(?:历史|实现|已实现|实际|期货|标的|价格|收盘|铜价|金价|银价)波动率", "", focus)
     if re.search("不看期权|不要期权|不考虑期权", z):
         focus = ""
     wants = intent in ("options", "protection") or (

@@ -63,7 +63,8 @@ def test_load_option_chain_snapshot_normalizes_contract_rows(shfe_options_db):
     assert len(snapshot.options) == 6
     assert {row.call_put for row in snapshot.options} == {"C", "P"}
     assert {row.strike for row in snapshot.options} == {78000, 80000, 82000}
-    assert snapshot.options[0].source == "shfe_options.db:vw_shfe_option_chain_latest"
+    assert snapshot.options[0].source == snapshot.source == "fixture_visibility"
+    assert snapshot.known_at == "2026-05-01T15:00:00+08:00"
 
 
 def test_option_quote_mid_price_prefers_close_over_settle_for_trading_analysis(shfe_options_db):

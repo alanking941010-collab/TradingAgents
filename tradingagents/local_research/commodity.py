@@ -4,8 +4,8 @@ import datetime as dt
 import re
 import sqlite3
 from collections import defaultdict
-from math import isfinite
-from statistics import mean
+from math import isfinite, log, sqrt
+from statistics import mean, stdev
 
 from .store import _select, _ts
 
@@ -62,6 +62,43 @@ def month(code, product, year):
     if y > year + 50:
         y -= 100
     return f"{y:04d}-{m[2]}"
+
+
+def matched_rv(db, r, anchor, n):
+    """Use n log returns of the fixed listed month; never splice, pad or relabel."""
+    if not 2 <= n <= 504 or anchor["trade_date"] != r["trade_date"]:
+        return None
+    calendar = db.execute(
+        "select cal_date,pretrade_date from raw_trade_cal where exchange='SHFE' and is_open=1 and cal_date<=? order by cal_date desc limit ?",
+        (r["trade_date"], n + 1),
+    ).fetchall()
+    if (
+        len(calendar) != n + 1
+        or calendar[0][0] != r["trade_date"]
+        or any(x[1] != y[0] for x, y in zip(calendar, calendar[1:]))
+    ):
+        return None
+    bars = _ts(db, r, "fut_daily", "close,vol", anchor["ts_code"], n + 1)
+    if (
+        len(bars) != n + 1
+        or bars[0]["close"] != anchor["close"]
+        or any(
+            row["trade_date"] != cal[0] or not positive(row["close"]) or not positive(row["vol"])
+            for row, cal in zip(bars, calendar)
+        )
+    ):
+        return None
+    returns = [log(x["close"] / y["close"]) for x, y in zip(bars, bars[1:])]
+    return wrap(
+        bars,
+        trade_date=r["trade_date"],
+        first=bars[-1]["trade_date"],
+        contract=anchor["ts_code"],
+        observations=n,
+        annualization=252,
+        value=stdev(returns) * sqrt(252),
+        basis="same delivery close-to-close sample stdev; backward-looking",
+    )
 
 
 def futures_details(db, r, save, data, limits):
@@ -158,6 +195,13 @@ def futures_details(db, r, save, data, limits):
         hist.append(row)
     if not hist or any(hist[0][k] != future[k] for k in ("close", "oi", "vol")):
         return
+    windows = {str(n): matched_rv(db, r, future, n) for n in (5, 20, 60)}
+    available = [x for x in windows.values() if x]
+    if available:
+        save(
+            "realized_volatility",
+            wrap(available, trade_date=date, contract=future["ts_code"], windows=windows),
+        )
     signals = {}
     witness = []
     for n in (1, 5, 20):

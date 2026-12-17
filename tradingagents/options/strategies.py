@@ -569,7 +569,12 @@ def build_option_strategy_candidate(
     contract_multiplier = contract_multiplier_for_product(report.product)
     multiplier_unit = multiplier_unit_for_product(report.product)
     rows = _rows_for_expiry(report.options, expiry)
-    legs = _structure_legs(normalized_strategy, rows, report.underlying_price, contract_multiplier)
+    delivery={r.quote.underlying_symbol for r in rows}
+    if len(delivery)!=1:raise ValueError('strategy cannot mix futures months')
+    forward=rows[0].quote.paired_forward or report.underlying_price
+    rows=[r for r in rows if r.quote.paired_forward in (None,forward)]
+    underlying=next(iter(delivery)).split('.')[0]+'.SHF'
+    legs = _structure_legs(normalized_strategy, rows, forward, contract_multiplier)
     net = _round(_net_premium(legs), 4) or 0.0
     payoff = _payoff(normalized_strategy, legs, net)
     liquidity = _liquidity(legs, min_open_interest, min_volume)
@@ -587,7 +592,7 @@ def build_option_strategy_candidate(
         net_premium=net,
         max_loss=payoff["max_loss"],
         max_profit=payoff["max_profit"],
-        underlying_price=report.underlying_price,
+        underlying_price=forward,
         contract_multiplier=contract_multiplier,
         multiplier_unit=multiplier_unit,
         risk_budget_cash=risk_budget_cash,
@@ -610,8 +615,8 @@ def build_option_strategy_candidate(
         "strategy_type": normalized_strategy,
         "product": report.product,
         "trade_date": report.trade_date,
-        "underlying_symbol": report.underlying_symbol,
-        "underlying_price": report.underlying_price,
+        "underlying_symbol": underlying,
+        "underlying_price": forward,
         "expiry": maturity,
         "price_basis": "option close + futures close",
         "price_basis_detail": report.price_basis,

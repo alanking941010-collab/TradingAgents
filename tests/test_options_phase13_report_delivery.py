@@ -31,7 +31,7 @@ def test_option_strategy_report_pipeline_builds_markdown_with_auditable_sections
     assert report["summary"]["risk_budget_status"] == "pass"
     assert report["payloads"]["strategy"]["margin"]["margin_required_cash"] == pytest.approx(5000)
     assert report["payloads"]["scenario_summary"]["worst_pnl_cash"] is not None
-    assert report["payloads"]["replay_summary"]["final_pnl_cash"] == pytest.approx(1500)
+    assert report["payloads"]["replay_summary"]["final_pnl_cash"] == pytest.approx(1500-107.5-157.5)
 
     markdown = report["markdown"]
     for heading in [
