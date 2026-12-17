@@ -187,7 +187,12 @@ def stressed(mv, bal, loss_fraction):
     cash = bal.get("cash")
     debt = bal.get("financing_debt")
     post_nav = nav - loss if nav is not None else None
-    coverage = (after + cash) / debt if cash is not None and debt and debt > 0 else None
+    liabilities = bal.get("total_liabilities", debt)
+    coverage = (
+        (after + cash + bal.get("other_assets", 0)) / liabilities
+        if cash is not None and liabilities and liabilities > 0
+        else None
+    )
     return dict(
         loss_fraction=loss_fraction,
         loss_cny=round(loss, 2),

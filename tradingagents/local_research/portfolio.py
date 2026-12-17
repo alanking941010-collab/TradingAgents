@@ -243,7 +243,32 @@ def portfolio(req, account):
 
     base = total(base_px)
     gross = total(px)
-    out["snapshot_balance"] = b = balances(obj, date, base, limits)
+    from .credit import reconcile, verified_balance
+
+    audit = reconcile(obj, date, asday, pos, base_px)
+    out["credit_reconciliation"] = audit
+    if audit["status"] == "RECONCILED":
+        b = verified_balance(audit)
+        if b["net_assets"] <= 0:
+            limits.append("NONPOSITIVE_NAV")
+    else:
+        if "credit_statement" in obj or re.search("对账|信用账户|融资利息", req["question"]):
+            limits.append("CREDIT_" + audit["status"])
+        legacy = {} if "credit_statement" in obj else obj
+        b = balances(legacy, date, base, limits)
+    if (
+        base is not None
+        and b["market_value"] is not None
+        and "securities" not in audit["checks"]
+        and "credit_statement" not in obj
+        and (obj.get("balance", {}).get("market_value") is not None or obj.get("_account_metrics_" + date))
+    ):
+        audit["checks"]["legacy_snapshot_total"] = dict(
+            calculated=amount(base),
+            reported=b["market_value"],
+            difference=amount(base - decimal(b["market_value"])),
+        )
+    out["snapshot_balance"] = b
     out["positions_asof"] = date
     out["positions"] = list(pos.values())
     out["currency"] = "CNY"
@@ -289,8 +314,17 @@ def portfolio(req, account):
         )
     if deep:
         analyze(result, obj, pos, panel, error)
+    if out["valuation"] and re.search("穿透|重合|重复敞口|主题|AI硬件|底层", req["question"], re.I):
+        from .exposure import decompose
+
+        try:
+            with closing(_connect("TUSHARE")) as exposure_db:
+                decompose(exposure_db, req, obj, pos, result)
+        except (sqlite3.Error, OSError):
+            limits.append("LOOKTHROUGH_SOURCE_UNAVAILABLE")
     if re.search("AI|硬件|穿透", req["question"], re.I) and (
-        not out.get("portfolio_risk") or out["portfolio_risk"]["theme"]["unknown_weight"] > 1e-10
+        not out.get("underlying_exposure")
+        or out["underlying_exposure"]["allocated_themes"]["unknown"] > 1e-10
     ):
         limits.append("THEME_LOOKTHROUGH_REQUIRED")
     if "options" in req["modules"]:

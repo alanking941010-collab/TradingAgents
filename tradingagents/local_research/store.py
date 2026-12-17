@@ -384,6 +384,16 @@ def research(
             collect("TUSHARE", precious_spot)
         collect("METALS", lambda db, r, add: metals_details(db, r, add, data, limits))
         commodity_view(req, save, data, limits)
+        from .metal_risk import assess, history
+
+        bars = collect("TUSHARE", lambda db, r, add: history(db, r, data.get("future"))) or []
+
+        def assess_available(db, r, add):
+            assess(r, add, data, limits, db, bars)
+            return True
+
+        if not collect("METALS", assess_available):
+            assess(req, save, data, limits, None, bars)
         if "options" in modules:
             f = data.get("future")
             collect(

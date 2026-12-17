@@ -324,7 +324,12 @@ def balances(db, r, save, limits):
                 limits.append("INCOMPLETE_OR_CONFLICTING_ICSG_RELEASE")
     selector = {
         "CU": ("CU", "refined_copper_production", "CN", "ifind_edb"),
-        "AL": ("aluminum", "primary_aluminium_production", "World", "iai_alvis_primary_aluminium_production"),
+        "AL": (
+            "aluminum",
+            "primary_aluminium_production",
+            "China (Estimated)",
+            "iai_alvis_primary_aluminium_production",
+        ),
     }.get(r["product"])
     if selector:
         sample = rows(
