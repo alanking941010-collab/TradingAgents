@@ -270,8 +270,8 @@ def _options(db, req, save):
     save("volatility", v)
 
 
-def research(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
-    req = route(question, as_of, symbol=symbol, trade_date=trade_date, intent=intent)
+def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", account=None, task=None):
+    req = route(question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, task=task)
     data = {}
     limits = []
     sources = []
@@ -289,6 +289,22 @@ def research(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
     def result(state):
         return dict(req, status=state, data=data, limits=limits, sources=sources)
 
+    if account is not None:
+        if "portfolio" not in modules:
+            raise ValueError("explicit portfolio request required for private data")
+        from .portfolio import portfolio
+
+        try:
+            return portfolio(req, account)
+        except (ValueError, OSError, KeyError, TypeError, ArithmeticError, sqlite3.Error) as exc:
+            # Do not include private input or raw exception messages in errors.
+            reason = (
+                str(exc)
+                if isinstance(exc, ValueError) and re.fullmatch("[A-Z_]{3,64}", str(exc))
+                else "INVALID_OR_UNAVAILABLE_SNAPSHOT"
+            )
+            limits.append(reason)
+            return result("NEEDS_INPUT")
     if not modules or "portfolio" in modules:
         limits.append("ACCOUNT_SNAPSHOT_REQUIRED" if modules else "EXACT_SYMBOL_REQUIRED")
         if "options" in modules:

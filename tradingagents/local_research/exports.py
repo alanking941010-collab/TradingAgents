@@ -12,7 +12,13 @@ from .store import _connect, _ts
 
 
 def render_brief(packet):
-    if packet["status"] == "NEEDS_INPUT" or not packet["sources"] or "portfolio" in packet["modules"]:
+    if (
+        "snapshot_digest" in packet
+        or "local_state" in packet
+        or packet["status"] == "NEEDS_INPUT"
+        or not packet["sources"]
+        or "portfolio" in packet["modules"]
+    ):
         raise ValueError("no shareable market observations")
     # Do not put arbitrary prompts, account information or DB paths in a brief.
     fields = ("symbol", "modules", "trade_date", "as_of", "status", "limits", "sources", "data", "skills")
@@ -29,7 +35,13 @@ def render_brief(packet):
 
 def export_panel(req, folder, window=60):
     """A-share historical EOD example, for adapter verification only, not a trading backtest."""
-    if req["modules"] != ["equity"] or not STOCK.fullmatch(req["symbol"]) or not 2 <= window <= 252:
+    if (
+        "snapshot_digest" in req
+        or "local_state" in req
+        or req["modules"] != ["equity"]
+        or not STOCK.fullmatch(req["symbol"])
+        or not 2 <= window <= 252
+    ):
         raise ValueError("only a bounded public A-share price slice is enabled")
     with closing(_connect("TUSHARE")) as db:
         rows = _ts(db, req, "daily", "close,pre_close", req["symbol"], window)

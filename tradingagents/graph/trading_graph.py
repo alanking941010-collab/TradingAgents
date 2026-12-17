@@ -44,7 +44,7 @@ from tradingagents.agents.utils.options_tools import (
     get_option_trade_context,
 )
 
-from .checkpointer import checkpoint_step, clear_checkpoint, get_checkpointer, thread_id
+from .checkpointer import clear_checkpoint, get_checkpointer, thread_id
 from .conditional_logic import ConditionalLogic
 from .setup import GraphSetup
 from .propagation import Propagator
@@ -70,6 +70,7 @@ class TradingAgentsGraph:
             config: Configuration dictionary. If None, uses default config
             callbacks: Optional list of callback handlers (e.g., for tracking LLM/tool stats)
         """
+        self.research_analysts = tuple(selected_analysts)
         self.debug = debug
         self.config = config or DEFAULT_CONFIG
         self.callbacks = callbacks or []
@@ -278,32 +279,114 @@ class TradingAgentsGraph:
             self.memory_log.batch_update_with_outcomes(updates)
 
     @staticmethod
-    def research_local(question, as_of, *, symbol=None, trade_date=None, intent='auto'):
-        """Offline evidence first. A missing account is never sent to a model."""
+    def research_local(
+        question,
+        as_of,
+        *,
+        symbol=None,
+        trade_date=None,
+        intent="auto",
+        account=None,
+        task=None,
+        state_dir=None,
+        resume=False,
+        note=None,
+    ):
+        """Read-only local research. Private memory requires an explicit storage root."""
         from tradingagents.local_research import research
-        return research(question, as_of, symbol=symbol, trade_date=trade_date, intent=intent)
+        from tradingagents.local_research.identity import persist
 
-    def propagate(self, company_name, trade_date, *, question=None, intent='auto'):
-        """Keep the legacy two-argument interface. Bare metals mean commodity.
+        if (resume or note is not None) and state_dir is None:
+            raise ValueError("private state directory required")
+        packet = research(
+            question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, account=account, task=task
+        )
+        if state_dir is not None and packet["status"] != "NEEDS_INPUT":
+            return persist(packet, state_dir, resume=resume, note=note)
+        return packet
 
-        Pass an explicit option intent for the live options workflow. For a
-        question use the scoped local path, with no checkpoint, past memory or
-        live data calls. Only the original two-argument graph sends model data.
-        """
+    def propagate(
+        self,
+        company_name,
+        trade_date,
+        *,
+        question=None,
+        intent="auto",
+        account=None,
+        task=None,
+        state_dir=None,
+        resume=False,
+        note=None,
+    ):
+        """Portfolio or explicitly local input never enters a model graph."""
+        from copy import copy
         from tradingagents.local_research import route, using_request
-        if question is not None:
-            packet = self.research_local(question, trade_date, symbol=company_name, intent=intent)
-            return {'research': packet, 'final_trade_decision': 'LOCAL_RESEARCH_ONLY'}, None
+        from tradingagents.local_research.identity import scoped_config
+
+        if question is not None or account is not None or state_dir is not None or resume or note is not None:
+            packet = self.research_local(
+                question or "",
+                trade_date,
+                symbol=company_name,
+                intent=intent,
+                account=account,
+                task=task,
+                state_dir=state_dir,
+                resume=resume,
+                note=note,
+            )
+            return {"research": packet, "final_trade_decision": "LOCAL_RESEARCH_ONLY"}, None
         try:
-            request = route('', trade_date, symbol=company_name, intent=intent)
+            request = route("", trade_date, symbol=company_name, intent=intent, task=task)
         except ValueError:
-            if intent!='auto':raise
-            # Preserve legacy international symbols, e.g. 7203.T, but never enable options.
-            request = route('', trade_date)
-        if 'portfolio' in request['modules']:
-            return {'research':self.research_local('',trade_date,symbol=company_name,intent=intent),'final_trade_decision':'LOCAL_RESEARCH_ONLY'},None
+            if intent != "auto":
+                raise
+            request = route("", trade_date, task=task)
+            from tradingagents.local_research.identity import identify
+
+            request["symbol"] = str(company_name).upper()
+            request["task_id"] = identify(request)
+        if "portfolio" in request["modules"]:
+            return {
+                "research": self.research_local(
+                    "", trade_date, symbol=company_name, intent=intent, task=task
+                ),
+                "final_trade_decision": "LOCAL_RESEARCH_ONLY",
+            }, None
+        # An invocation owns its compiled saver and log; no mutation of shared config.
+        worker = self
+        if self.config.get("memory_log_path") or self.config.get("data_cache_dir"):
+            from tradingagents.local_research.identity import digest, encoded
+
+            # Different graph definitions cannot share an interrupted invocation.
+            profile = [
+                self.config.get(k)
+                for k in (
+                    "llm_provider",
+                    "quick_think_llm",
+                    "deep_think_llm",
+                    "max_debate_rounds",
+                    "max_risk_discuss_rounds",
+                    "output_language",
+                )
+            ]
+            request["task_id"] = digest(
+                encoded([request["task_id"], getattr(self, "research_analysts", ()), profile])
+            )
+            worker = copy(self)
+            worker.config = scoped_config(self.config, request["task_id"])
+            worker.memory_log = TradingMemoryLog(worker.config)
+            worker.log_states_dict = {}
+            worker._checkpointer_ctx = None
+            worker.curr_state = None
         with using_request(request):
-            return TradingAgentsGraph._propagate_scoped(self, company_name, trade_date)
+            result = TradingAgentsGraph._propagate_scoped(worker, company_name, trade_date)
+        if worker is not self:
+            self.last_task_id = request["task_id"]
+            self.curr_state = worker.curr_state
+            self.ticker = worker.ticker
+            self.log_states_dict = worker.log_states_dict
+        return result
 
     def _propagate_scoped(self, company_name, trade_date):
         """Run the trading agents graph for a company on a specific date.
@@ -314,34 +397,20 @@ class TradingAgentsGraph:
         """
         self.ticker = company_name
 
-        # Resolve any pending memory-log entries for this ticker before the pipeline runs.
-        self._resolve_pending_entries(company_name)
+        # A dated task may not fetch later outcomes when replayed.
+        if not self.config.get("memory_log_path"):
+            self._resolve_pending_entries(company_name)
 
-        # Recompile with a checkpointer if the user opted in.
-        if self.config.get("checkpoint_enabled"):
-            self._checkpointer_ctx = get_checkpointer(
-                self.config["data_cache_dir"], company_name
-            )
-            saver = self._checkpointer_ctx.__enter__()
-            self.graph = self.workflow.compile(checkpointer=saver)
-
-            step = checkpoint_step(
-                self.config["data_cache_dir"], company_name, str(trade_date)
-            )
-            if step is not None:
-                logger.info(
-                    "Resuming from step %d for %s on %s", step, company_name, trade_date
-                )
-            else:
-                logger.info("Starting fresh for %s on %s", company_name, trade_date)
-
-        try:
+        if not self.config.get("checkpoint_enabled"):
             return self._run_graph(company_name, trade_date)
-        finally:
-            if self._checkpointer_ctx is not None:
-                self._checkpointer_ctx.__exit__(None, None, None)
-                self._checkpointer_ctx = None
-                self.graph = self.workflow.compile()
+        cache = self.config["data_cache_dir"]
+        with get_checkpointer(cache, company_name) as saver:
+            original = self.graph
+            try:
+                self.graph = self.workflow.compile(checkpointer=saver)
+                return self._run_graph(company_name, trade_date)
+            finally:
+                self.graph = original
 
     def _run_graph(self, company_name, trade_date):
         """Execute the graph and write the resulting state to disk and memory log."""
@@ -357,7 +426,14 @@ class TradingAgentsGraph:
             tid = thread_id(company_name, str(trade_date))
             args.setdefault("config", {}).setdefault("configurable", {})["thread_id"] = tid
 
-        if self.debug:
+        state = None
+        if self.config.get("checkpoint_enabled"):
+            state = self.graph.get_state(args["config"])
+            if state.next:
+                init_agent_state = None  # continue pending nodes, not a new input
+            elif state.values and state.values.get("final_trade_decision"):
+                init_agent_state = None
+        if self.debug and init_agent_state is not None:
             trace = []
             for chunk in self.graph.stream(init_agent_state, **args):
                 if len(chunk["messages"]) == 0:
@@ -367,7 +443,10 @@ class TradingAgentsGraph:
                     trace.append(chunk)
             final_state = trace[-1]
         else:
-            final_state = self.graph.invoke(init_agent_state, **args)
+            if state is not None and init_agent_state is None and not state.next:
+                final_state = state.values
+            else:
+                final_state = self.graph.invoke(init_agent_state, **args)
 
         # Store current state for reflection.
         self.curr_state = final_state
@@ -384,9 +463,7 @@ class TradingAgentsGraph:
 
         # Clear checkpoint on successful completion to avoid stale state.
         if self.config.get("checkpoint_enabled"):
-            clear_checkpoint(
-                self.config["data_cache_dir"], company_name, str(trade_date)
-            )
+            clear_checkpoint(self.config["data_cache_dir"], company_name, str(trade_date))
 
         return final_state, self.process_signal(final_state["final_trade_decision"])
 

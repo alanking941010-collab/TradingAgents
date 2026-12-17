@@ -731,11 +731,20 @@ def build_live_agent_debate_provider(
 
     def _provider(pack: dict[str, Any]) -> dict[str, Any]:
         from tradingagents.default_config import DEFAULT_CONFIG
+        from tradingagents.local_research.identity import digest, encoded, scoped_config
+        if 'portfolio' in (pack.get('modules') or []) or any(key in pack for key in ('account','snapshot_digest','local_state','positions')):
+            raise ValueError('private packet is not a market debate input')
+        scope_id=None
+        task_dir=checkpoint_dir
+        if graph_runner is None or pack.get('task_id') or pack.get('task'):
+            scope_id=digest(encoded(['debate.4b',pack,resolved_analysts]))
+            if checkpoint_dir is not None:
+                task_dir=Path(checkpoint_dir)/'research_tasks'/scope_id
 
         def _build_config(overrides: dict[str, Any]) -> dict[str, Any]:
             config = DEFAULT_CONFIG.copy()
             config.update(overrides)
-            return config
+            return scoped_config(config,scope_id) if scope_id else config
 
         primary_config = _build_config(resolved_config_overrides)
         fallback_config = (
@@ -747,7 +756,7 @@ def build_live_agent_debate_provider(
 
         def _load_checkpoint() -> dict[str, Any]:
             return load_agent_debate_checkpoint(
-                checkpoint_dir,
+                task_dir,
                 symbol=pack.get("product"),
                 trade_date=pack.get("trade_date"),
             )
@@ -759,7 +768,7 @@ def build_live_agent_debate_provider(
                     pack=pack,
                     config=config,
                     selected_analysts=resolved_analysts,
-                    checkpoint_dir=checkpoint_dir,
+                    checkpoint_dir=task_dir,
                 )
 
             if timeout_fallback and timeout_seconds and (

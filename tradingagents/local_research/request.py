@@ -72,7 +72,11 @@ def normalize(symbol):
     raise ValueError("supply an exact instrument code")
 
 
-def route(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
+def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=None):
+    from .identity import identify
+
+    if task is not None and (not isinstance(task, str) or not task.strip() or len(task) > 200):
+        raise ValueError("invalid task label")
     at = clock(as_of)
     cut = at.strftime("%Y%m%d")
     date = day(trade_date) if trade_date else cut
@@ -95,7 +99,10 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
         )
     )
     portfolio = intent in ("portfolio", "protection") or (
-        intent == "auto" and bool(re.search("我的持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口", z))
+        intent == "auto"
+        and bool(
+            re.search("我的持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口|融资负债|净资产|我的仓位", z)
+        )
     )
     for word in ("沪铜", "沪金", "沪银", "铜", "黄金", "白银", "氧化铝", "铝", "锌", "镍", "铅", "锡"):
         q = re.sub(re.escape(word) + r"\s*(?=\d{4}(?!\d))", lambda _: ALIASES[word], q)
@@ -142,7 +149,8 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
         "options": ["options-analytics-core", "independent-research-critic"],
         "portfolio": ["a-share-portfolio-review-pipeline", "investment-hypothesis-review"],
     }
-    return dict(
+    request = dict(
+        task=task,
         schema="research.4a.v1",
         symbol=s,
         question=str(question).strip(),
@@ -156,6 +164,8 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto"):
         eligibility="stored_version_at_cutoff_not_first_release",
         access="local_only",
     )
+    request["task_id"] = identify(request)
+    return request
 
 
 @contextlib.contextmanager
