@@ -95,7 +95,7 @@ def test_scenario_matrix_carries_margin_and_risk_budget_summary(shfe_options_db)
     assert matrix["assumptions"]["margin_model"] == "simplified_defined_risk"
 
 
-def test_options_prompts_reference_margin_required_and_risk_budget_pass_fail():
+def test_options_prompts_reference_margin_required_and_risk_budget_pass_fail(commodity_options_scope):
     from tradingagents.agents.utils.options_integration import (
         options_portfolio_instruction,
         options_risk_debator_instruction,

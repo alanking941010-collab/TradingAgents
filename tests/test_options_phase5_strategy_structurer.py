@@ -99,7 +99,7 @@ def test_trader_proposal_renders_structured_strategy_after_option_strategy():
     assert rendered.index("**Option Strategy**") < rendered.index("**Structured Option Strategy**") < rendered.index("**Reasoning**")
 
 
-def test_options_trader_prompt_requires_structured_strategy_fields():
+def test_options_trader_prompt_requires_structured_strategy_fields(commodity_options_scope):
     captured: dict[str, object] = {}
     structured = MagicMock()
     structured.invoke.side_effect = lambda prompt: captured.__setitem__("prompt", prompt) or TraderProposal(

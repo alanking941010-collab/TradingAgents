@@ -72,7 +72,7 @@ def test_scenario_matrix_includes_cash_pnl_and_risk_budget_metrics(shfe_options_
     assert "pnl_cash" in first["leg_values"][0]
 
 
-def test_options_prompts_reference_cash_risk_after_multiplier_enrichment():
+def test_options_prompts_reference_cash_risk_after_multiplier_enrichment(commodity_options_scope):
     from tradingagents.agents.utils.options_integration import (
         options_portfolio_instruction,
         options_risk_debator_instruction,

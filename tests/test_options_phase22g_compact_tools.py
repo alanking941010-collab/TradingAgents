@@ -67,7 +67,7 @@ def test_strategy_scenarios_tool_defaults_to_compact_grid_without_leg_values(shf
     assert "leg_values" in full["scenarios"][0]
 
 
-def test_market_analyst_options_toolset_defaults_to_compact_tools_only():
+def test_market_analyst_options_toolset_defaults_to_compact_tools_only(commodity_options_scope):
     from tests.test_options_analyst_integration import SpyLLM, _state
     from tradingagents.agents.analysts.market_analyst import create_market_analyst
 

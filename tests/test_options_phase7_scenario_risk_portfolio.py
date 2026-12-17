@@ -59,7 +59,7 @@ def _state(symbol: str = "CU") -> dict:
     }
 
 
-def test_options_risk_debators_must_use_scenario_pnl_matrix_terms():
+def test_options_risk_debators_must_use_scenario_pnl_matrix_terms(commodity_options_scope):
     cases = [
         create_aggressive_debator,
         create_conservative_debator,
@@ -115,7 +115,7 @@ def test_portfolio_decision_renders_scenario_pnl_before_options_risk_assessment(
     assert "Worst scenario is S003" in rendered
 
 
-def test_options_portfolio_prompt_requires_scenario_pnl_assessment_and_specific_stresses():
+def test_options_portfolio_prompt_requires_scenario_pnl_assessment_and_specific_stresses(commodity_options_scope):
     captured: dict[str, object] = {}
     decision = PortfolioDecision(
         rating=PortfolioRating.HOLD,

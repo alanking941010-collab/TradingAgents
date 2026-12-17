@@ -42,7 +42,16 @@ def create_fundamentals_analyst(llm):
 
         from tradingagents.local_research import active_request
         scope = active_request()
-        if scope and 'etf' in scope['modules']:
+        if scope and 'commodity' in scope['modules']:
+            tools = augment_tools_for_options([get_fundamentals], state["company_of_interest"], "fundamentals")
+            system_message = (
+                "Start with get_fundamentals. Separate reported physical balance, inventory, basis, futures curve, "
+                "seat concentration and outright price trend. Cite dates, maturity and price basis. Report competing "
+                "evidence and gaps without turning this evidence into an order. "
+                + options_analyst_instruction(state["company_of_interest"], "fundamentals")
+                + get_language_instruction()
+            )
+        elif scope and 'etf' in scope['modules']:
             tools = [get_fundamentals]
             system_message = (
                 'Use get_fundamentals with the exact ETF symbol. Report the benchmark, management fee, '

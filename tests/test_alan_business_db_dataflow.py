@@ -152,7 +152,7 @@ def test_route_stock_data_uses_local_business_dbs(alan_business_dbs):
     result = route_to_vendor("get_stock_data", "CU", "2026-05-01", "2026-05-03")
     assert "Alan business DB" in result
     assert "metals_data.db" in result
-    assert "shfe_options.db" in result
+    assert "shfe_options.db" not in result
     assert "COMEX_HG_202605" in result
     assert "CU.SHF" in result
     assert "unit_test" in result
@@ -173,13 +173,13 @@ def test_route_indicators_handles_nullable_rsi_values_without_crashing(alan_busi
     assert "2026-05-01" in result
 
 
-def test_route_fundamentals_combines_three_business_dbs(alan_business_dbs):
+def test_route_fundamentals_excludes_options_db(alan_business_dbs):
     result = route_to_vendor("get_fundamentals", "CU", "2026-05-03")
     assert "Alan business DB fundamentals/context" in result
     assert "LME inventory" in result
     assert "CN inventory" in result
     assert "CFTC COT" in result
-    assert "SHFE option chain" in result
+    assert "SHFE option chain" not in result
     assert "Macro overlay" in result
 
 

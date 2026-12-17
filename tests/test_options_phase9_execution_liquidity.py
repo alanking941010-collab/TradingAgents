@@ -75,7 +75,7 @@ def test_strategy_candidate_uses_buy_ask_sell_bid_for_execution_slippage(shfe_op
     assert execution["execution_liquidity_score"] >= 70
 
 
-def test_options_prompts_reference_execution_liquidity_and_slippage():
+def test_options_prompts_reference_execution_liquidity_and_slippage(commodity_options_scope):
     from tradingagents.agents.utils.options_integration import (
         options_portfolio_instruction,
         options_risk_debator_instruction,

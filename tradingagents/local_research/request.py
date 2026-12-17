@@ -87,7 +87,7 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     q = str(question).strip()
     z = re.sub(r"\s+", "", q.upper())
     focus = re.sub(r"(?:不要|只字不提|不查|不看|排除|不含|不考虑|不分析)(?:期权|IV|波动率)", "", z)
-    focus = re.sub(r"(?:历史|实现|已实现|实际)波动率", "", focus)
+    focus = re.sub(r"(?:历史|实现|已实现|实际|期货|标的|价格|收盘)波动率", "", focus)
     if re.search("不看期权|不要期权|不考虑期权", z):
         focus = ""
     wants = intent in ("options", "protection") or (
@@ -102,7 +102,7 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         intent == "auto"
         and bool(
             re.search(
-                "我的持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口|融资负债|净资产|我的仓位|风险贡献|再平衡|融资压力|持仓相关性",
+                "我的.{0,12}持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口|融资负债|净资产|我的仓位|风险贡献|再平衡|融资压力|持仓相关性",
                 z,
             )
         )
@@ -135,6 +135,13 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         s = z
     else:
         s = ""
+    if (
+        FUT.fullmatch(s)
+        and intent == "auto"
+        and not re.search("我的.{0,12}持仓|我的仓位|组合|账户|净资产|再平衡", z)
+    ):
+        # Commodity positioning is not an account portfolio request.
+        portfolio = False
     if s == "PORTFOLIO":
         portfolio = True
     if portfolio:

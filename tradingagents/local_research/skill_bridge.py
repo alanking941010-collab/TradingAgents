@@ -87,7 +87,11 @@ def _commodity(p, m):
         rows = _ts(db, p, "fut_daily", "oi", f["ts_code"], 60)
     if len(rows) < 10 or rows[0]["trade_date"] != f["trade_date"] or rows[0]["oi"] != f["oi"]:
         raise ValueError("not aligned")
-    hist = pd.Series([r["oi"] for r in rows], dtype=float).dropna()
+    if len({r["trade_date"] for r in rows}) != len(rows):
+        raise ValueError("duplicate contract dates")
+    hist = pd.Series(
+        [r["oi"] for r in rows if r["oi"] is not None and math.isfinite(r["oi"]) and r["oi"] > 0], dtype=float
+    )
     if len(hist) < 10:
         raise ValueError("short history")
     return {

@@ -117,47 +117,51 @@ def statements(code, as_of, only=None, annual=False, *, trade_date=None):
         return "LIMITED: no admissible statements"
 
 
-def future(db, req, save):
+def future(db, req, save, limits):
+    from .commodity import exact, positive
+
+    fields = "close,settle,oi,vol"
     if req["contract"]:
-        save("future", _one(_ts(db, req, "fut_daily", "close,settle,oi,vol", req["contract"])))
+        series = _ts(db, req, "fut_daily", fields, req["contract"], 24)
+        day = series[0]["trade_date"] if series else None
+        rows = [x for x in series if x["trade_date"] == day]
+        selection = exact(rows, tuple(fields.split(",")))
+        if rows and selection is None:
+            limits.append("AMBIGUOUS_FUTURES_ANCHOR")
+        save("future", selection if selection and positive(selection["close"]) else None)
         return
-    # A daily mapping can arrive earlier than the price. Never splice across days.
-    for m in _ts(db, req, "fut_mapping", "mapping_ts_code", req["product"] + ".SHF", 25):
-        symbol = m["mapping_ts_code"]
-        if not symbol or not re.fullmatch(req["product"] + r"\d{4}\.SHF", symbol):
+    # Align each mapping with the same-day listed contract. A conflicting mapping
+    # or quote is not a reason to quietly pick a different month.
+    maps = _ts(db, req, "fut_mapping", "mapping_ts_code", req["product"] + ".SHF", 48)
+    for day in sorted({m["trade_date"] for m in maps}, reverse=True):
+        group = [m for m in maps if m["trade_date"] == day]
+        m = exact(group, ("mapping_ts_code",))
+        if not m:
+            limits.append("AMBIGUOUS_MAIN_MAPPING")
+            break
+        code = m["mapping_ts_code"]
+        if not code or not re.fullmatch(req["product"] + r"\d{2}(?:0[1-9]|1[0-2])\.SHF", code):
+            limits.append("INVALID_MAIN_MAPPING")
             continue
-        rows = _select(
+        quotes = _select(
             db,
             "raw_fut_daily",
-            "ts_code,trade_date,close,settle,oi,vol",
-            "ts_code=? AND trade_date=? AND close>0",
-            (symbol, m["trade_date"]),
+            "ts_code,trade_date," + fields,
+            "ts_code=? AND trade_date=?",
+            (code, day),
             "known_at DESC",
             req,
+            limit=24,
         )
-        if rows:
+        bar = exact(quotes, tuple(fields.split(",")))
+        if quotes and not bar:
+            limits.append("AMBIGUOUS_FUTURES_ANCHOR")
+            break
+        if bar and positive(bar["close"]):
             save("mapping", m)
-            save("future", rows[0])
+            save("future", bar)
             return
     save("future", None)
-
-
-def _commodity(db, req, save):
-    save(
-        "weekly_stock",
-        _one(
-            _select(
-                db,
-                "v_cst_shfe_weekly_stock",
-                "report_date,symbol,stock,stock_chg,unit",
-                "exchange='SHFE' AND symbol=? AND row_kind='total' AND report_date<=?",
-                (req["product"], dt.datetime.strptime(req["trade_date"], "%Y%m%d").date().isoformat()),
-                "report_date DESC,known_at DESC",
-                req,
-                stamp="ingested_at_cst",
-            )
-        ),
-    )
 
 
 def _options(db, req, save):
@@ -291,11 +295,20 @@ def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", ac
         if data["premium_pct"] is None:
             limits.append("NAV_SAME_DAY_REQUIRED")
     if "commodity" in modules:
-        collect("TUSHARE", future)
-        collect("METALS", _commodity)
+        collect("TUSHARE", lambda db, r, add: future(db, r, add, limits))
+        from .commodity import commodity_view, futures_details, metals_details, precious_spot
+
+        collect("TUSHARE", lambda db, r, add: futures_details(db, r, add, data, limits))
+        if req["product"] in ("AU", "AG"):
+            collect("TUSHARE", precious_spot)
+        collect("METALS", lambda db, r, add: metals_details(db, r, add, data, limits))
+        commodity_view(req, save, data, limits)
         if "options" in modules:
-            collect("SHFE_OPTIONS", _options)
             f = data.get("future")
+            collect(
+                "SHFE_OPTIONS",
+                lambda db, r, add: _options(db, dict(r, contract=f["ts_code"]) if f else r, add),
+            )
             v = data.get("volatility")
             if v and not v["legs_verified"]:
                 limits.append("UNVERIFIED_IV_BASIS")

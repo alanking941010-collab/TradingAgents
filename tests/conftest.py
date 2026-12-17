@@ -42,6 +42,7 @@ def mock_llm_client():
     ):
         yield client
 
+
 @pytest.fixture()
 def shfe_options_db(tmp_path, monkeypatch):
     """Create a compact SHFE options SQLite fixture shared by options tests."""
@@ -81,3 +82,12 @@ def shfe_options_db(tmp_path, monkeypatch):
         con.close()
     monkeypatch.setenv("TRADINGAGENTS_SHFE_OPTIONS_DB", str(db_path))
     return db_path
+
+
+@pytest.fixture
+def commodity_options_scope():
+    """Specialist prompt tests opt into the same mode as an explicit public options request."""
+    from tradingagents.local_research import route, using_request
+
+    with using_request(route("铜 IV", "2026-05-06")):
+        yield

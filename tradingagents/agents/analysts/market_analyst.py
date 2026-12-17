@@ -20,7 +20,11 @@ def create_market_analyst(llm):
         instrument_context = build_instrument_context(state["company_of_interest"])
 
         options_mode = is_options_analytics_symbol(state["company_of_interest"])
-        tools = [] if options_mode else [
+        from tradingagents.local_research import active_request
+
+        scope = active_request()
+        commodity = bool(scope and "commodity" in scope["modules"])
+        tools = [] if options_mode and not commodity else [
             get_stock_data,
             get_indicators,
         ]
@@ -67,6 +71,13 @@ Volume-Based Indicators:
                 + """ Make sure to append a Markdown table at the end of the report to organize key points in the report, organized and easy to read."""
                 + get_language_instruction()
             )
+
+        if commodity:
+            commodity_instruction = (
+                "Use get_stock_data for date-stamped futures closes. Compare the same listed delivery between dates; "
+                "distinguish outright price trend from the futures curve and do not infer net buyers from open interest. "
+            )
+            system_message = commodity_instruction + system_message if options_mode else commodity_instruction + get_language_instruction()
 
         prompt = ChatPromptTemplate.from_messages(
             [

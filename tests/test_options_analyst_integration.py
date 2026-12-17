@@ -5,6 +5,8 @@ from __future__ import annotations
 from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.runnables import RunnableLambda
 
+from tradingagents.local_research import route, using_request
+
 
 class SpyLLM:
     def __init__(self):
@@ -30,12 +32,13 @@ def _state(symbol: str = "CU") -> dict:
     }
 
 
-def test_options_symbol_enables_options_tools_and_volatility_first_prompt_for_market_analyst():
+def test_explicit_options_enables_overlay_and_volatility_prompt():
     from tradingagents.agents.analysts.market_analyst import create_market_analyst
 
     llm = SpyLLM()
     node = create_market_analyst(llm)
-    result = node(_state("CU"))
+    with using_request(route("铜 IV", "2026-05-06")):
+        result = node(_state("CU"))
 
     assert result["market_report"] == "done"
     assert "get_option_trade_context" in llm.bound_tool_names
@@ -51,20 +54,17 @@ def test_options_symbol_enables_options_tools_and_volatility_first_prompt_for_ma
     assert "option close + futures close" in prompt
 
 
-def test_market_analyst_options_mode_omits_generic_stock_indicator_tools_and_prompt():
+def test_metal_code_without_option_intent_keeps_commodity_tools():
     from tradingagents.agents.analysts.market_analyst import create_market_analyst
 
     llm = SpyLLM()
     node = create_market_analyst(llm)
     node(_state("CU"))
 
-    assert "get_stock_data" not in llm.bound_tool_names
-    assert "get_indicators" not in llm.bound_tool_names
-    assert "get_option_trade_context" in llm.bound_tool_names
-    prompt = "\n".join(llm.prompt_messages).lower()
-    assert "deterministic options tools" in prompt
-    assert "moving averages" not in prompt
-    assert "please make sure to call get_stock_data first" not in prompt
+    assert "get_stock_data" in llm.bound_tool_names
+    assert "get_indicators" in llm.bound_tool_names
+    assert "get_option_trade_context" not in llm.bound_tool_names
+    assert "volatility-first" not in "\n".join(llm.prompt_messages).lower()
 
 
 def test_non_options_symbol_keeps_stock_style_market_toolset():
@@ -91,7 +91,8 @@ def test_fundamentals_and_news_analysts_receive_compact_options_context_tool():
     ]:
         llm = SpyLLM()
         node = factory(llm)
-        result = node(_state("铜"))
+        with using_request(route("铜 IV", "2026-05-06")):
+            result = node(_state("铜"))
 
         assert result[report_key] == "done"
         assert "get_option_trade_context" in llm.bound_tool_names

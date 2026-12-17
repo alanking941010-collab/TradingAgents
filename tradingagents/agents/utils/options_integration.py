@@ -34,10 +34,11 @@ def is_options_analytics_symbol(symbol: str | None) -> bool:
     scope = active_request()
     product = normalize_product(symbol)
     if scope is not None:
+        from tradingagents.local_research.request import admitted_symbol
+
         return ('options' in scope['modules'] and scope['product'] == product
-                and product in _OPTIONS_PRODUCTS)
-    # Compatibility for direct low-level option analyst/test invocations.
-    return product in _OPTIONS_PRODUCTS
+                and product in _OPTIONS_PRODUCTS and admitted_symbol(symbol))
+    return False
 
 
 def augment_tools_for_options(

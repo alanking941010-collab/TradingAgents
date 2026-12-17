@@ -168,21 +168,36 @@ def _local_ohlcv(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
     except ValueError:
         return pd.DataFrame()
     if scope or STOCK.fullmatch(req['symbol']) or req['contract']:
-        if scope and scope.get('contract') and scope.get('product')==req.get('product'):
-            req=dict(req,contract=scope['contract'])
-        rows=[]
+        if req['product']:
+            try:
+                req = _security_window(symbol, end_date)
+            except ValueError:
+                return pd.DataFrame()
+        if scope and scope.get('contract') and scope.get('product') == req.get('product'):
+            req = dict(req, contract=scope['contract'])
+        rows = []
         try:
             with closing(_connect('TUSHARE')) as db:
                 if req['product']:
-                    code=req['contract']
-                    if not code:
-                        maps=_ts(db,req,'fut_mapping','mapping_ts_code',req['product']+'.SHF',260)
-                        for mapping in maps:
-                            if mapping['trade_date']<day(start_date):break
-                            actual=mapping['mapping_ts_code']
-                            if not actual or not re.fullmatch(req['product']+r'\d{4}\.SHF',actual):continue
-                            rows.extend(_select(db,'raw_fut_daily','ts_code,trade_date,close,settle,oi,vol','ts_code=? AND trade_date=?',(actual,mapping['trade_date']),'known_at DESC',req))
-                    else:rows=_ts(db,req,'fut_daily','close,settle,oi,vol',code,260)
+                    from tradingagents.local_research.commodity import exact
+                    from tradingagents.local_research.store import future
+                    selected = {}
+                    future(db, req, selected.__setitem__, [])
+                    anchor = selected.get('future')
+                    if not anchor:
+                        return pd.DataFrame()
+                    code = anchor['ts_code']
+                    start = day(start_date)
+                    candidates = _select(db, 'raw_fut_daily', 'ts_code,trade_date,close,settle,oi,vol',
+                        'ts_code=? and trade_date between ? and ?', (code, start, anchor['trade_date']),
+                        'trade_date desc, known_at desc', req, limit=260)
+                    groups = {}
+                    for item in candidates:
+                        groups.setdefault(item['trade_date'], []).append(item)
+                    for items in groups.values():
+                        bar = exact(items, ('close', 'settle', 'oi', 'vol'))
+                        if bar:
+                            rows.append(bar)
                 elif STOCK.fullmatch(req['symbol']):
                     table='fund_daily' if 'etf' in req['modules'] else 'daily'
                     rows=_ts(db,req,table,'open,high,low,close,vol',req['symbol'],260)
@@ -194,28 +209,6 @@ def _local_ohlcv(symbol: str, start_date: str, end_date: str) -> pd.DataFrame:
         return pd.DataFrame([r for r in reversed(rows) if r['trade_date']>=day(start_date)])
     raw, product, metal = _normalize_symbol(symbol)
     frames: list[pd.DataFrame] = []
-
-    # Prefer SHFE options warehouse for domestic futures, because it is the
-    # dedicated options/futures DB and includes latest underlying/option context.
-    shfe_path = _shfe_db()
-    if _table_exists(shfe_path, "futures_daily"):
-        start_ymd, end_ymd = _fmt_date_for_tushare(start_date), _fmt_date_for_tushare(end_date)
-        df = _read_sql(
-            shfe_path,
-            """
-            select trade_date as date, ts_code as contract, open, high, low,
-                   close, settle, vol as volume, amount, oi,
-                   'shfe_options.db:futures_daily' as source
-            from futures_daily
-            where upper(ts_code) like ? and trade_date between ? and ?
-            order by trade_date, ts_code
-            limit 500
-            """,
-            (f"{metal}%", start_ymd, end_ymd),
-        )
-        if not df.empty:
-            df["date"] = df["date"].map(_fmt_date_iso)
-            frames.append(df)
 
     metals_path = _metals_db()
     if _table_exists(metals_path, "v_daily_prices_std"):
@@ -274,7 +267,7 @@ def get_stock_data(symbol: str, start_date: str, end_date: str) -> str:
         return _format_df('Local market rows (source, actual date and known_at below)', df, max_rows=80)
     header = (
         f"# Alan business DB market data for {symbol.upper()} from {start_date} to {end_date}\n"
-        f"# Sources: metals_data.db, shfe_options.db, tushare.db (read-only SQLite)\n\n"
+        f"# Sources: metals_data.db, tushare.db (read-only SQLite)\n\n"
     )
     if df.empty:
         return header + "No local market rows found for the requested instrument/date range."
@@ -405,6 +398,7 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
             packet['statements']={k:packet['data'].get(k) for k in ('income','balancesheet','cashflow')}
         return json.dumps(packet,ensure_ascii=False,allow_nan=False)
     if not admitted_symbol(ticker):return 'UNSUPPORTED_INSTRUMENT'
+    requested = curr_date
     curr_date = _bound_date(curr_date)
     if not curr_date:
         return 'AS_OF_REQUIRED'
@@ -413,9 +407,13 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
     except ValueError:
         return 'UNSUPPORTED_INSTRUMENT'
     if active_request() and req['product']:
-        scope=active_request()
-        if scope.get('product')!=req['product']:return 'UNSUPPORTED_INSTRUMENT'
-        return json.dumps(research('',curr_date,symbol=scope.get('contract') or ticker,intent='commodity'),ensure_ascii=False)
+        scope = active_request()
+        try:
+            sec = _security_window(ticker, requested)
+        except ValueError:
+            return 'UNSUPPORTED_INSTRUMENT'
+        return json.dumps(research('', sec['as_of'], symbol=scope.get('contract') or ticker,
+                                   intent='commodity', trade_date=sec['trade_date']), ensure_ascii=False, allow_nan=False)
     if req['modules'] == ['equity']:
         return statements(ticker, curr_date)
     if req['modules'] == ['etf']:
@@ -424,11 +422,10 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
     sections = [
         f"# Alan business DB fundamentals/context for {ticker.upper()}\n"
         f"# Instrument mapping: product={product}, SHFE metal={metal}\n"
-        f"# Sources: metals_data.db, shfe_options.db, tushare.db (read-only SQLite)"
+        f"# Sources: metals_data.db, tushare.db (read-only SQLite)"
     ]
 
     metals_path = _metals_db()
-    shfe_path = _shfe_db()
 
     sections.append(_safe_section(
         "LME inventory",
@@ -456,13 +453,6 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
         lambda: _format_df(
             "Macro overlay",
             _latest_by_date(metals_path, "v_macro_overlay_std", "date", limit=10, as_of=curr_date),
-        ),
-    ))
-    sections.append(_safe_section(
-        "SHFE option chain",
-        lambda: _format_df(
-            "SHFE option chain",
-            _latest_by_date(shfe_path, "vw_shfe_option_chain_latest", "trade_date", "upper(metal)=?", (metal,), 40, as_of=curr_date),
         ),
     ))
     return "\n\n".join(sections)
@@ -580,5 +570,5 @@ def get_insider_transactions(ticker: str) -> str:
     return (
         f"# Alan business DB insider transactions for {ticker.upper()}\n"
         "Insider transactions are not a primary commodity-market concept in Alan's three local business databases. "
-        "Use get_fundamentals for inventories, SHFE option chain, CFTC positioning, and macro overlays."
+        "Use get_fundamentals for inventories, CFTC positioning, and macro overlays."
     )

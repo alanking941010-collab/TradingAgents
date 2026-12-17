@@ -51,7 +51,7 @@ def test_option_analytics_tool_and_markdown_expose_vol_surface(shfe_options_db):
     assert "Risk reversal proxy" in markdown
 
 
-def test_strategy_report_carries_vol_surface_snapshot_and_prompts_reference_it(shfe_options_db):
+def test_strategy_report_carries_vol_surface_snapshot_and_prompts_reference_it(shfe_options_db, commodity_options_scope):
     from tradingagents.agents.utils.options_integration import (
         options_analyst_instruction,
         options_risk_debator_instruction,

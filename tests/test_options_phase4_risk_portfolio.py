@@ -52,7 +52,7 @@ def _risk_state(symbol: str = "CU") -> dict:
     }
 
 
-def test_options_risk_debators_must_cover_greeks_liquidity_margin_and_no_trade_conditions():
+def test_options_risk_debators_must_cover_greeks_liquidity_margin_and_no_trade_conditions(commodity_options_scope):
     cases = [
         (create_aggressive_debator, "Aggressive"),
         (create_conservative_debator, "Conservative"),
@@ -108,7 +108,7 @@ def test_portfolio_decision_renders_options_risk_assessment_and_no_trade_conditi
     assert "delta/gamma/theta/vega" in rendered
 
 
-def test_options_portfolio_manager_prompt_requires_final_options_risk_budget_and_no_trade_filter():
+def test_options_portfolio_manager_prompt_requires_final_options_risk_budget_and_no_trade_filter(commodity_options_scope):
     captured: dict[str, object] = {}
     decision = PortfolioDecision(
         rating=PortfolioRating.HOLD,

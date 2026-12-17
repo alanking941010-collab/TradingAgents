@@ -81,7 +81,7 @@ def test_research_plan_can_carry_volatility_debate_summary_before_actions():
     assert rendered.index("**Volatility Debate Summary**") < rendered.index("**Strategic Actions**")
 
 
-def test_options_research_manager_prompt_preserves_5_20_40_day_vol_debate_for_trader():
+def test_options_research_manager_prompt_preserves_5_20_40_day_vol_debate_for_trader(commodity_options_scope):
     captured: dict[str, object] = {}
     plan = ResearchPlan(
         recommendation=PortfolioRating.HOLD,
@@ -104,7 +104,7 @@ def test_options_research_manager_prompt_preserves_5_20_40_day_vol_debate_for_tr
     assert "**Volatility Debate Summary**" in result["investment_plan"]
 
 
-def test_bull_and_bear_researchers_frame_options_debate_around_5_20_40_day_vol_probabilities():
+def test_bull_and_bear_researchers_frame_options_debate_around_5_20_40_day_vol_probabilities(commodity_options_scope):
     for factory, label in [(create_bull_researcher, "bull"), (create_bear_researcher, "bear")]:
         llm = CaptureLLM(f"{label} argument")
         node = factory(llm)
@@ -149,7 +149,7 @@ def test_trader_proposal_renders_volatility_view_before_option_strategy():
     assert rendered.index("**Volatility View**") < rendered.index("**Reasoning**")
 
 
-def test_options_trader_prompt_requires_view_before_strategy_and_uses_bull_bear_vol_debate():
+def test_options_trader_prompt_requires_view_before_strategy_and_uses_bull_bear_vol_debate(commodity_options_scope):
     captured: dict[str, object] = {}
     proposal = TraderProposal(
         action=TraderAction.BUY,
