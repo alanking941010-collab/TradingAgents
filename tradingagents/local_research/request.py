@@ -101,7 +101,10 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     portfolio = intent in ("portfolio", "protection") or (
         intent == "auto"
         and bool(
-            re.search("我的持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口|融资负债|净资产|我的仓位", z)
+            re.search(
+                "我的持仓|持仓(?!量|变化|增减|排名)|组合|账户|集中度|敞口|融资负债|净资产|我的仓位|风险贡献|再平衡|融资压力|持仓相关性",
+                z,
+            )
         )
     )
     for word in ("沪铜", "沪金", "沪银", "铜", "黄金", "白银", "氧化铝", "铝", "锌", "镍", "铅", "锡"):
@@ -135,6 +138,11 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     if s == "PORTFOLIO":
         portfolio = True
     if portfolio:
+        if intent == "auto" and "波动率" in focus:
+            # The risk of a securities portfolio is not an option quote.
+            wants = bool(
+                re.search("期权|隐波|隐含波动率|偏度|跨式|宽跨|保护翼|GAMMA|VEGA|SKEW|IV(?![A-Z])|VRP", focus)
+            )
         s = "PORTFOLIO"
     fut = FUT.fullmatch(s)
     etf = STOCK.fullmatch(s) and s.startswith(("51", "52", "53", "56", "58", "15", "16", "18"))

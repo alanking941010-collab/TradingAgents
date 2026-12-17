@@ -216,10 +216,19 @@ def portfolio(req, account):
             )
         return found
 
+    from .portfolio_risk import analyze, requested, returns_panel
+
+    deep = requested(req["question"])
+    panel = error = None
     try:
         with closing(_connect("TUSHARE")) as db:
             base_px = prices(db, date)
             px = base_px if date == asday else prices(db, asday)
+            if deep and len(px) == len(pos):
+                try:
+                    panel, error = returns_panel(db, req, pos)
+                except sqlite3.Error:
+                    error = "RETURN_SOURCE_UNAVAILABLE"
     except (OSError, sqlite3.Error):
         base_px, px = {}, {}
         del result["sources"][1:]
@@ -278,7 +287,11 @@ def portfolio(req, account):
             net_assets=b["net_assets"] if asday == date else None,
             market_value_to_nav=b["market_value_to_nav"] if asday == date else None,
         )
-    if re.search("AI|硬件|穿透", req["question"], re.I):
+    if deep:
+        analyze(result, obj, pos, panel, error)
+    if re.search("AI|硬件|穿透", req["question"], re.I) and (
+        not out.get("portfolio_risk") or out["portfolio_risk"]["theme"]["unknown_weight"] > 1e-10
+    ):
         limits.append("THEME_LOOKTHROUGH_REQUIRED")
     if "options" in req["modules"]:
         limits.append("ETF_CHAIN_AND_HEDGE_TERMS_REQUIRED")
