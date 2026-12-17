@@ -93,7 +93,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--agent-llm-provider",
         default=None,
-        help="Optional provider for --with-agent-debate, e.g. kimi-coding. Defaults to the current main provider foxcode/gpt-5.5.",
+        help="Optional provider for --with-agent-debate, e.g. kimi-coding. Defaults to the shared finance model policy.",
     )
     parser.add_argument(
         "--agent-deep-model",
@@ -153,9 +153,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--agent-fallback-preset",
-        choices=["none", "kimi", "main"],
-        default="kimi",
-        help="Optional fallback model preset after primary connection retries fail. 'kimi' defaults to kimi-coding/kimi-k2.6; 'main' defaults to openai/gpt-5.5; 'none' disables fallback.",
+        choices=["shared", "none", "kimi", "main"],
+        default="shared",
+        help="Legacy graph-level retry preset. By default the shared router handles fallback per request.",
     )
     parser.add_argument("--agent-fallback-llm-provider", default=None, help="Optional fallback llm_provider after primary connection retries fail.")
     parser.add_argument("--agent-fallback-deep-model", default=None, help="Optional fallback deep_think_llm model.")
@@ -182,6 +182,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
 
 def _agent_debate_config_overrides(args: argparse.Namespace) -> dict:
     """Build TradingAgentsGraph config overrides for live agent debate."""
+    if not any((args.agent_llm_provider, args.agent_deep_model, args.agent_quick_model, args.agent_backend_url)):
+        from tradingagents.finance_policy import defaults
+        return dict(defaults(),output_language="Chinese")
     overrides = {
         "output_language": "Chinese",
         "llm_provider": os.environ.get("TRADINGAGENTS_AGENT_LIVE_LLM_PROVIDER", "foxcode"),
@@ -219,7 +222,8 @@ def _agent_debate_fallback_config_overrides(args: argparse.Namespace) -> dict | 
             "agent_fallback_backend_url",
         )
     )
-    if args.agent_fallback_preset == "none" and not explicit:
+    # Fallback is per request; do not rerun an entire graph on a stale provider.
+    if args.agent_fallback_preset in ("shared", "none") and not explicit:
         return None
 
     if args.agent_fallback_preset == "main":

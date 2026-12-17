@@ -149,20 +149,16 @@ def test_daily_cli_agent_debate_defaults_to_current_main_model():
     overrides = _agent_debate_config_overrides(args)
 
     assert overrides["output_language"] == "Chinese"
-    assert overrides["llm_provider"] == "foxcode"
-    assert overrides["deep_think_llm"] == "gpt-5.5"
-    assert overrides["quick_think_llm"] == "gpt-5.5"
-    assert overrides["backend_url"] == "https://code.newcli.com/codex/v1"
+    from tradingagents.finance_policy import read_policy
+    chain, _ = read_policy()
+    assert overrides["llm_provider"] == "finance"
+    assert overrides["deep_think_llm"] == overrides["quick_think_llm"] == chain[0][1]
+    assert overrides["backend_url"] is None
 
 
-def test_daily_cli_agent_debate_default_fallback_preset_is_kimi():
+def test_daily_cli_delegates_fallback_to_shared_router():
     from scripts.build_options_research_pack_daily import build_arg_parser
-
-    args = build_arg_parser().parse_args([
-        "--with-agent-debate",
-    ])
-
-    assert args.agent_fallback_preset == "kimi"
+    assert build_arg_parser().parse_args(['--with-agent-debate']).agent_fallback_preset == 'shared'
 
 
 def test_single_cli_agent_debate_config_overrides_support_explicit_models():

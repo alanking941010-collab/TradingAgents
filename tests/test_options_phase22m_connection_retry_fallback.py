@@ -308,20 +308,13 @@ def test_single_and_daily_cli_parse_retry_and_default_kimi_fallback_preset():
     assert single_args.agent_connection_retry_delay_seconds == 0.5
     assert daily_args.agent_connection_retry_attempts == 3
     assert daily_args.agent_connection_retry_delay_seconds == 0.5
-    assert single_overrides(single_args)["llm_provider"] == "foxcode"
-    assert daily_overrides(daily_args)["llm_provider"] == "foxcode"
-    assert single_overrides(single_args)["deep_think_llm"] == "gpt-5.5"
-    assert single_overrides(single_args)["quick_think_llm"] == "gpt-5.5"
-    assert daily_overrides(daily_args)["deep_think_llm"] == "gpt-5.5"
-    assert daily_overrides(daily_args)["quick_think_llm"] == "gpt-5.5"
-    assert single_overrides(single_args)["backend_url"] == "https://code.newcli.com/codex/v1"
-    assert daily_overrides(daily_args)["backend_url"] == "https://code.newcli.com/codex/v1"
-    assert single_fallback(single_args) == {
-        "llm_provider": "kimi-coding",
-        "deep_think_llm": "kimi-k2.6",
-        "quick_think_llm": "kimi-k2.6",
-        "backend_url": "https://api.kimi.com/coding",
-    }
-    assert daily_fallback(daily_args) == single_fallback(single_args)
-    assert build_single_parser().parse_args(["CU", "--with-agent-debate"]).agent_fallback_preset == "kimi"
-    assert build_daily_parser().parse_args(["--with-agent-debate"]).agent_fallback_preset == "kimi"
+    from tradingagents.finance_policy import defaults
+    expected=dict(defaults(),output_language='Chinese')
+    assert single_overrides(single_args)==daily_overrides(daily_args)==expected
+    assert single_fallback(single_args) is None and daily_fallback(daily_args) is None
+    assert single_args.agent_fallback_preset == daily_args.agent_fallback_preset == 'shared'
+    for args, select in ((single_args,single_fallback),(daily_args,daily_fallback)):
+        args.agent_fallback_preset='kimi'
+        assert select(args)['llm_provider']=='kimi-coding'
+        args.agent_fallback_preset='none'
+        assert select(args) is None
