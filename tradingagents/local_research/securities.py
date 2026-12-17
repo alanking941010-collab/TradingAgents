@@ -54,6 +54,7 @@ def surface(db, name):
         "bak_basic",
         "daily_basic",
         "fund_basic",
+        "fund_portfolio",
         "fund_nav",
         "fund_daily",
     }:
@@ -70,7 +71,7 @@ def rows(db, r, name, fields, condition, params, order, limit=160):
     return _select(db, table, fields, condition, params, order, r, stamp=stamp, limit=limit)
 
 
-def financial_rows(db, r, k, annual=False):
+def financial_rows(db, r, k, annual=False, *, revisions=None):
     table, stamp = surface(db, k)
     code = r["symbol"]
     key = "ts_code"
@@ -97,8 +98,11 @@ def financial_rows(db, r, k, annual=False):
         "end_date desc,released desc,update_flag desc,known_at desc",
         r,
         stamp=stamp,
-        limit=160,
+        limit=1001,
     )
+    if len(res) > 1000:
+        raise sqlite3.OperationalError("version cap exceeded")
+    groups = defaultdict(list)
     values = {}
     blocked = set()
     for row in res:
@@ -112,6 +116,8 @@ def financial_rows(db, r, k, annual=False):
             or (row["ann_date"] and not valid_date(row["ann_date"]))
         ):
             continue
+        if revisions is not None and row not in groups[end]:
+            groups[end].append(row)
         if end in blocked:
             continue
         old = values.get(end)
@@ -122,6 +128,10 @@ def financial_rows(db, r, k, annual=False):
         ):
             values.pop(end)
             blocked.add(end)
+    if revisions is not None:
+        for period, versions in groups.items():
+            if len(versions) > 1:
+                revisions.append(dict(table=k, end=period, ambiguous=period in blocked, versions=versions))
     return values, blocked
 
 
@@ -306,7 +316,7 @@ def disclosures(db, r, inc, start=None):
     }
 
 
-def stock(db, r, save, data, limits):
+def stock(db, r, save, data, limits, *, full_text=False):
     sym = r["symbol"]
     prices = _ts(db, r, "daily", "close", sym, 2)
     price = prices[0] if prices else None
@@ -317,10 +327,11 @@ def stock(db, r, save, data, limits):
     # Align *every* financial vintage to the valuation day, not only the most recent quarter.
     statement_request = dict(r, trade_date=price["trade_date"]) if price else r
     histories = {}
+    revisions = []
     cut = r["trade_date"]
     for k in FIELDS:
         try:
-            h, bad = financial_rows(db, statement_request, k)
+            h, bad = financial_rows(db, statement_request, k, revisions=revisions)
         except sqlite3.Error:
             h, bad = {}, set()
             limits.append("STATEMENT_SOURCE_UNAVAILABLE:" + k)
@@ -345,7 +356,46 @@ def stock(db, r, save, data, limits):
                 rows=refs,
             ),
         )
+        periods = []
+        for end in sorted(histories["income"], reverse=True)[:8]:
+            h = {name: {t: v for t, v in table.items() if t <= end} for name, table in histories.items()}
+            gaps = []
+            metrics = financials(h, gaps)
+            periods.append(
+                dict(
+                    end=end,
+                    quarter=metrics["quarter"],
+                    ttm=metrics["ttm"],
+                    quality=metrics["quality"],
+                    gaps=gaps,
+                )
+            )
+        save(
+            "statement_trend",
+            dict(
+                source="consolidated_statements",
+                known_at=max(
+                    [x[3] for x in refs] + [v["known_at"] for x in revisions for v in x["versions"]]
+                ),
+                periods=periods,
+                revisions=revisions,
+                valuation_day=statement_request["trade_date"],
+                basis="versions visible at one valuation cutoff, not a backtest of original reports",
+            ),
+        )
     ann = disclosures(db, r, histories["income"])
+    from .filings import visible
+
+    docs = visible(r, ann["from"], full_text)
+    if docs["items"]:
+        save(
+            "filings",
+            dict(docs, source="local_pdf_archive", known_at=max(x["known_at"] for x in docs["items"])),
+        )
+    else:
+        data["filings"] = docs
+    if docs["status"] != "AVAILABLE" and (full_text or docs["invalid"] or "公告" in r.get("question", "")):
+        limits.append("FILINGS_" + docs["status"])
     data["announcements"] = ann
     if ann["missing_sources"] or not ann["items"]:
         limits.append("PARTIAL_DISCLOSURES")

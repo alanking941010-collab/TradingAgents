@@ -394,6 +394,9 @@ def get_fundamentals(ticker: str, curr_date: Optional[str] = None) -> str:
         except ValueError:
             return 'UNSUPPORTED_INSTRUMENT'
         packet = research('',sec['as_of'],symbol=sec['symbol'],trade_date=sec['trade_date'])
+        if 'etf' in sec['modules'] and 'lookthrough' in packet['data']:
+            detail=packet['data']['lookthrough']
+            detail['top_10']=detail.pop('holdings')[:10]
         if 'equity' in sec['modules']:
             packet['statements']={k:packet['data'].get(k) for k in ('income','balancesheet','cashflow')}
         return json.dumps(packet,ensure_ascii=False,allow_nan=False)
@@ -499,6 +502,8 @@ def get_news(ticker: str, start_date: str, end_date: str) -> str:
                 except sqlite3.Error:
                     history,ambiguous={},set()
                 result=disclosures(db,sec,history,start)
+                from tradingagents.local_research.filings import visible
+                result['filings']=visible(sec,start)
                 if not history or ambiguous:result['missing_sources'].append('income')
                 result['status']='LIMITED' if result['missing_sources'] or not result['items'] else 'OK'
                 result['as_of']=sec['as_of']

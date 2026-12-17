@@ -32,6 +32,8 @@ def identify(req):
         "snapshot_digest",
         "task",
     )
+    if "evidence_options" in req:
+        fields += ("evidence_options",)
     return digest(encoded(["4b.1", {k: req.get(k) for k in fields}]))
 
 

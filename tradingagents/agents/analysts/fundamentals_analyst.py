@@ -56,7 +56,7 @@ def create_fundamentals_analyst(llm):
             system_message = (
                 'Use get_fundamentals with the exact ETF symbol. Report the benchmark, management fee, '
                 'requested trading day, price date, NAV date and release date. A null premium_pct means '
-                'unavailable. Label last_matched by date and never mix two dates. Do not use company statements.' + get_language_instruction()
+                'unavailable. Label last_matched by date and never mix two dates. Use lookthrough only for the disclosed period, report unexplained weight and distinguish closing premium from synchronous indicative bid/ask spreads. Do not use company statements.' + get_language_instruction()
             )
         elif scope and 'equity' in scope['modules']:
             system_message += (

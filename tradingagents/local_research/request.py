@@ -142,6 +142,13 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     ):
         # Commodity positioning is not an account portfolio request.
         portfolio = False
+    if (
+        intent == "auto"
+        and STOCK.fullmatch(s)
+        and s.startswith(("51", "52", "53", "56", "58", "15", "16", "18"))
+        and not re.search("我的|账户|组合|净资产|再平衡|融资|我的仓位", z)
+    ):
+        portfolio = False
     if s == "PORTFOLIO":
         portfolio = True
     if portfolio:

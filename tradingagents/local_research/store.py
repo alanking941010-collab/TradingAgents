@@ -263,12 +263,38 @@ def _options(db, req, save):
     save("volatility", v)
 
 
-def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", account=None, task=None):
+def research(
+    question,
+    as_of,
+    *,
+    symbol=None,
+    trade_date=None,
+    intent="auto",
+    account=None,
+    task=None,
+    compare_etf=None,
+    iopv=None,
+    full_text=False,
+):
     req = route(question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, task=task)
     data = {}
     limits = []
     sources = []
     modules = req["modules"]
+    if compare_etf is not None or iopv is not None or full_text:
+        from .identity import digest, encoded, identify
+
+        if full_text and "equity" not in modules:
+            raise ValueError("equity required")
+        if (compare_etf is not None or iopv is not None) and "etf" not in modules:
+            raise ValueError("ETF required")
+        if compare_etf is not None:
+            second = route("", as_of, symbol=compare_etf, trade_date=trade_date, intent="etf")
+            if second["symbol"] == req["symbol"] or not STOCK.fullmatch(second["symbol"]):
+                raise ValueError("distinct listed ETF required")
+            compare_etf = second["symbol"]
+        req["evidence_options"] = digest(encoded([compare_etf, iopv, full_text]))
+        req["task_id"] = identify(req)
 
     def save(key, row):
         if not row:
@@ -336,11 +362,17 @@ def research(question, as_of, *, symbol=None, trade_date=None, intent="auto", ac
     if "equity" in modules:
         from .securities import stock
 
-        collect("TUSHARE", lambda db, r, add: stock(db, r, add, data, limits))
+        collect("TUSHARE", lambda db, r, add: stock(db, r, add, data, limits, full_text=full_text))
     if "etf" in modules:
         from .securities import fund
 
-        data["premium_pct"] = collect("TUSHARE", lambda db, r, add: fund(db, r, add, data, limits))
+        from .etf_evidence import analyze
+
+        def bundle(db, r, add):
+            data["premium_pct"] = fund(db, r, add, data, limits)
+            analyze(db, r, add, data, limits, compare_etf, iopv)
+
+        collect("TUSHARE", bundle)
         if data["premium_pct"] is None:
             limits.append("NAV_SAME_DAY_REQUIRED")
     if "commodity" in modules:

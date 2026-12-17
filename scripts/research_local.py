@@ -27,7 +27,12 @@ def main():
     p.add_argument("--note", help="Private task note, not exported")
     p.add_argument("--alpha-purpose", choices=("inspection", "point_in_time"), default="inspection")
     p.add_argument("--decision-time", default="15:00:00")
+    p.add_argument("--compare-etf", help="same-period ETF overlap")
+    p.add_argument("--iopv-json", type=Path, help="local timestamped quote and indicative NAV")
+    p.add_argument("--full-text", action="store_true", help="include local public filing text layers")
     a = p.parse_args()
+    if a.full_text and a.format == "ta-brief":
+        p.error("PDF text is only available in local JSON mode")
     if (a.note is not None or a.resume) and not a.state_dir:
         p.error("--state-dir required")
     if (a.account or a.state_dir) and (a.alpha_snapshot or a.format == "ta-brief"):
@@ -43,6 +48,9 @@ def main():
             intent=a.intent,
             account=a.account,
             task=a.task,
+            compare_etf=a.compare_etf,
+            full_text=a.full_text,
+            iopv=json.loads(a.iopv_json.read_text(encoding="utf8")) if a.iopv_json else None,
         )
         if a.with_skills:
             from tradingagents.local_research.skill_bridge import enrich
