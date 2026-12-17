@@ -13,7 +13,8 @@ from .store import _connect, _ts
 
 def render_brief(packet):
     if (
-        "snapshot_digest" in packet
+        any(k in packet for k in ("forecast_ref", "reviewed_experience", "review_ref", "reviewed_experiment"))
+        or "snapshot_digest" in packet
         or "local_state" in packet
         or packet["status"] == "NEEDS_INPUT"
         or not packet["sources"]
@@ -45,6 +46,10 @@ def export_panel(req, folder, window=60, *, purpose="inspection", decision_time=
         raise ValueError("only a bounded public A-share price slice is enabled")
     from datetime import time
 
+    if req.get("relation") or any(
+        k in req for k in ("reviewed_experience", "forecast_ref", "reviewed_experiment")
+    ):
+        raise ValueError("single asset snapshots only")
     if purpose not in ("inspection", "point_in_time") or time.fromisoformat(decision_time).tzinfo is not None:
         raise ValueError("invalid export policy")
     decision_time = time.fromisoformat(decision_time).isoformat(timespec="seconds")

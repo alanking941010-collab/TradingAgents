@@ -21,6 +21,7 @@ ALIASES = {
     "铅": "PB",
     "锡": "SN",
     "生益科技": "600183.SH",
+    "东山精密": "002384.SZ",
     "中韩半导体ETF": "513310.SH",
 }
 METALS = ("CU", "AU", "AG", "AL", "ZN", "NI", "PB", "SN", "AO")
@@ -86,8 +87,30 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         raise ValueError("invalid intent")
     q = str(question).strip()
     z = re.sub(r"\s+", "", q.upper())
+    dates = [
+        day(x.replace("/", "-")) for x in re.findall(r"(?<!\d)20\d{2}(?:[-/]\d{2}[-/]\d{2}|\d{4})(?!\d)", q)
+    ]
+    if (
+        len(dates) > 2
+        or dates
+        and (dates[-1] > cut or dates[0] > dates[-1] or (trade_date and date != dates[-1]))
+    ):
+        raise ValueError("conflicting research dates")
+    if dates:
+        date = dates[-1]
+    if re.search("昨日|昨天|上周|上个月|上月", z) and not dates and not trade_date:
+        raise ValueError("relative date needs an explicit trade_date")
+    span = re.search(r"(?:近|过去|最近)([0-9]{1,4})(?:个)?(?:交易日|日|天)", z)
+    if span and not 1 <= int(span[1]) <= 750:
+        raise ValueError("unsupported observation window")
+    holder = bool(re.search("股东持仓|股东持股|十大股东|前十.*股东|流通股东", z))
+    personal = bool(re.search("我的|个人账户|信用账户|我的仓位|我的组合", z))
     focus = re.sub(r"(?:不要|只字不提|不查|不看|排除|不含|不考虑|不分析)(?:期权|IV|波动率)", "", z)
     focus = re.sub(r"(?:历史|实现|已实现|实际|期货|标的|价格|收盘|铜价|金价|银价)波动率", "", focus)
+    if re.search("背离|未来方向|库存增加|如何理解", focus) and not re.search(
+        "期权|IV|隐含|偏度|SKEW|跨式|宽跨|VEGA|隐波", focus
+    ):
+        focus = focus.replace("波动率", "")
     if re.search("不看期权|不要期权|不考虑期权", z):
         focus = ""
     wants = intent in ("options", "protection") or (
@@ -123,10 +146,42 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     for x in aliases:
         if not any(k.startswith(x) for k in hits):
             hits.append(x)
+    if intent == "auto" and not personal and (holder or len(hits) > 1 or re.search("铜价风险|原料敞口", z)):
+        portfolio = False
+    joint = None
+    if symbol and len(hits) > 1 and normalize(symbol) in hits and not portfolio and intent == "auto":
+        symbol = None
+    if not portfolio and len(hits) > 1 and not symbol:
+        commodities = [k for k in hits if FUT.fullmatch(k)]
+        stocks = [k for k in hits if STOCK.fullmatch(k)]
+        if (
+            len(commodities) == 2
+            and len(hits) == 2
+            and all(re.fullmatch(r"[A-Z]{2}\d{4}\.SHF", k) for k in hits)
+            and hits[0][:2] == hits[1][:2]
+            and re.search("价差|跨期|月差|SPREAD", z)
+        ):
+            joint = "calendar_spread"
+        elif stocks and commodities and re.search("成本|风险|传导|敞口|利润|影响|联动|估值|上涨|下跌", z):
+            joint = "equity_commodity"
+        elif (
+            len(commodities) == len(hits)
+            and len({k[:2] for k in hits}) > 1
+            and re.search("相关|对冲|抵消|比较|风险|联动|美元|利率", z)
+        ):
+            joint = "metal_basket"
+        elif (
+            len(stocks) == len(hits) == 2
+            and all(k.startswith(("51", "52", "53", "56", "58", "15", "16", "18")) for k in hits)
+            and re.search("重合|穿透|对比|比较", z)
+        ):
+            joint = "fund_overlap"
     if symbol:
         s = normalize(symbol)
         if not portfolio and any(k != s and not (k in METALS and s.startswith(k)) for k in hits):
             raise ValueError("symbol conflict")
+    elif joint:
+        s = hits[0]
     elif len(hits) == 1:
         s = hits[0]
     elif z in NAMES:
@@ -164,6 +219,24 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
     if intent in ("equity", "commodity", "etf") and primary != intent:
         raise ValueError("intent and asset mismatch")
     modules = ([primary] if primary else []) + (["options"] if wants and primary else [])
+    if joint:
+        modules = list(
+            dict.fromkeys(
+                (
+                    "commodity"
+                    if FUT.fullmatch(k)
+                    else "etf"
+                    if k.startswith(("51", "52", "53", "56", "58", "15", "16", "18"))
+                    else "equity"
+                )
+                for k in hits
+            )
+        )
+        if wants:
+            modules.append("options")
+    if holder and not portfolio and (primary != "equity" or joint is not None):
+        modules = []
+        joint = None
     skills = {
         "commodity": ["alan_intelligence_engine", "commodity-crowding-analysis"],
         "equity": ["a-share-fundamental-valuation"],
@@ -186,6 +259,16 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         eligibility="stored_version_at_cutoff_not_first_release",
         access="local_only",
     )
+    if joint:
+        request.update(relation=joint, targets=hits)
+    if holder and not portfolio:
+        request["subject"] = "float_holders" if "流通" in z else "holders"
+    if span and len(dates) == 2:
+        raise ValueError("specify either a range or a session count")
+    if span:
+        request["sessions"] = int(span[1])
+    if len(dates) == 2:
+        request["start_date"] = dates[0]
     request["task_id"] = identify(request)
     return request
 

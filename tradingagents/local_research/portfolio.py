@@ -314,7 +314,7 @@ def portfolio(req, account):
         )
     if deep:
         analyze(result, obj, pos, panel, error)
-    if out["valuation"] and re.search("穿透|重合|重复敞口|主题|AI硬件|底层", req["question"], re.I):
+    if out["valuation"] and re.search("穿透|重合|重复敞口|主题|AI硬件|底层|下跌|回撤", req["question"], re.I):
         from .exposure import decompose
 
         try:

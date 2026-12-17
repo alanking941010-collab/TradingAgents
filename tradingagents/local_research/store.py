@@ -331,7 +331,9 @@ def research(
         from .portfolio import portfolio
 
         try:
-            return portfolio(req, account)
+            from .joint import stress
+
+            return stress(portfolio(req, account))
         except (ValueError, OSError, KeyError, TypeError, ArithmeticError, sqlite3.Error) as exc:
             # Do not include private input or raw exception messages in errors.
             reason = (
@@ -349,6 +351,16 @@ def research(
     if modules[0] in ("equity", "etf") and not STOCK.fullmatch(req["symbol"]):
         limits.append("UNSUPPORTED_MARKET")
         return result("LIMITED")
+    if req.get("relation"):
+        from .joint import joint
+
+        if any((compare_etf, iopv, full_text)):
+            raise ValueError("joint study takes explicit targets only")
+        try:
+            joint(req, data, limits, sources)
+        except (OSError, sqlite3.Error, ValueError):
+            limits.append("JOINT_SOURCE_UNAVAILABLE")
+        return result("LIMITED" if limits or not sources else "OK")
     if "etf" in modules:
         data["premium_pct"] = None
 
@@ -364,9 +376,8 @@ def research(
 
         collect("TUSHARE", lambda db, r, add: stock(db, r, add, data, limits, full_text=full_text))
     if "etf" in modules:
-        from .securities import fund
-
         from .etf_evidence import analyze
+        from .securities import fund
 
         def bundle(db, r, add):
             data["premium_pct"] = fund(db, r, add, data, limits)
@@ -438,4 +449,14 @@ def research(
             limits.append("REALIZED_WINDOW_UNAVAILABLE")
     elif "options" in modules:
         limits.append("EQUITY_OPTION_ADAPTER_REQUIRED")
+    if "commodity" in modules and data:
+        from .joint import contrast
+
+        contrast(req, data, limits)
+    from .joint import holders, one_window
+
+    if req.get("subject"):
+        collect("TUSHARE", lambda db, r, add: holders(db, r, add, limits))
+    if "sessions" in req or "start_date" in req:
+        collect("TUSHARE", lambda db, r, add: one_window(db, r, add, data, limits))
     return result("LIMITED" if limits or not sources else "OK")
