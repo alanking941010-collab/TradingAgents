@@ -37,9 +37,16 @@ Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alp
 - 显式单股估值问题提供 `sensitivity`。15、18、20 倍是压力测试参数；按当前市值反推年度归母要求、10% 股价回报所需的年度归母，以及仅同年三季报可推的四季度缺口。它们不是可引用的预测。已有滚动利润低于门槛时，应描述还需补足多少，不应把条件门槛说成即将跌破的已实现利润。
 - `attempts` 记录同一次评审的角色、尝试序号、模型、耗时、可获得的用量和结果码。结构解析、字段、引用、约束或现金表述未通过时仅重试当前角色，每个角色最多三次。已接受角色不重放。传输异常不在此层重试；失败记录保持 `FAILED / ABSTAIN`，不得当作成功观点。`cash_basis` 是现金表述未通过核验，不能推断每一次都是算错分母。诊断不保存被拒绝的原文。
 
+## 盈利方向、对话长度和基金口径
+
+- 单股估值审查将 `verified_thresholds` 与结论一起存档。按原有 15/18/20 倍假设复核年度归母要求及 10% 股价回报门槛；`ttm_position` 从已实现滚动归母相对年度要求出发，`below` 表示未达到，`gap_cny` 为差额绝对值（元），不是四季度预测。仅同年三季报可计算四季度所需金额。
+- 角色理由与反证中的常见中文滚动盈利、全年和四季度金额表述按单位、倍数和方向复核，错配按 `numeric_direction` 只重试当前角色。相等不是突破或跌破。此规则不覆盖所有自然语言、条件链和未来路径，不应替代人工复核。
+- 所有角色保留相同公开证据、引用规则、限制和否决条件；前序发言仅传角色及立场、相关上游与多空方向的论据和反证，重复的同文内容只发送一次。完整发言仍在决定归档。比较优化时分别报告固定发言回放的字符数和真实完成轮全部尝试的 token 数；另列失败的调试轮，不能直接据此认定账单降幅。
+- ETF 的 `premium_reference` 同时提供此前最多 20 个配对日的样本数量、至少 3 对才计算的中位数。必须核对 `period` 与行情日；旧配对不构成当日净值，事后净值不构成盘中套利证据。单只 ETF 的 `verified_premium` 由同日同标的收盘价与单位净值复算；高于净值为溢价，低于为折价。理由和反证中常见的折溢价方向错误会触发角色级重试。
+
 ## 验证
 
 ```bash
-.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
+.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_review_numbers.py tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
 .venv/bin/python -B -m pytest -q -p no:cacheprovider
 ```

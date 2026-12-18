@@ -117,7 +117,7 @@ FIELDS = {
     "supply_demand": "refined_production refined_usage refined_balance sa_refined_balance",
     "volatility": "atm_iv term_trading_days rv_term spread_term_vp",
     "contract_rv": "value",
-    "premium_reference": "last_matched.close last_matched.unit_nav last_matched.premium_pct",
+    "premium_reference": "last_matched.close last_matched.unit_nav last_matched.premium_pct prior_pairs prior_median_pct",
     "lookthrough": "covered_pct unexplained_pct count",
     "requested_window": "change_pct n rv",
     "overlap": "common_weight_pct count",

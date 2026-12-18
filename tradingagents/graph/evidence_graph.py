@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..local_research import evidence, feedback
 from ..local_research.identity import encoded
 from .review_output import cash_facts, invoke_role, validate_text
+from .review_numbers import premium_fact, thresholds, validate_numbers
 
 ROLES = {
     "Market Analyst": "技术分析：关注量价、期限、窗口；没有历史序列就明确不能判断趋势。",
@@ -63,6 +64,7 @@ def check(v, packet):
     if v.reason == v.falsifier:
         raise ValueError("missing independent falsifier")
     validate_text(v, packet)
+    validate_numbers(v, packet)
     return v.model_dump()
 
 
@@ -97,6 +99,8 @@ def decide(packet, turns):
     return dict(
         **policy,
         verified_cash_coverage=cash_facts(packet),
+        verified_thresholds=thresholds(packet),
+        verified_premium=premium_fact(packet),
         final_trade_decision=result,
         confidence=draft["confidence"] if not policy["blockers"] else None,
         citations=draft["supports"],
@@ -107,6 +111,41 @@ def decide(packet, turns):
     )
 
 
+def _prior(role, turns):
+    """All positions remain visible; send full arguments only across decision dependencies."""
+    if role == "Portfolio Manager":
+        relevant = {
+            "Research Manager",
+            "Trader",
+            "Neutral Analyst",
+            "Conservative Analyst",
+            "Aggressive Analyst",
+        }
+    elif role in ("Research Manager", "Trader"):
+        relevant = {"Bull Researcher", "Bear Researcher", "Research Manager"}
+    elif role in ("Aggressive Analyst", "Neutral Analyst", "Conservative Analyst"):
+        relevant = {"Trader", "Research Manager"}
+    elif role == "Bear Researcher":
+        relevant = {"Bull Researcher", "Fundamentals Analyst"}
+    elif role == "Bull Researcher":
+        relevant = {"Fundamentals Analyst", "Market Analyst"}
+    else:
+        relevant = set()
+    result = []
+    seen = set()
+    for t in turns:
+        v = t["opinion"]
+        name = t["role"]
+        row = {"role": name, "stance": v["stance"]}
+        if name in relevant or v["stance"] in ("NEGATIVE", "POSITIVE"):
+            for k in ("reason", "falsifier"):
+                if v[k] not in seen:
+                    row[k] = v[k]
+                    seen.add(v[k])
+        result.append(row)
+    return result
+
+
 def prompt(packet, role, turns):
     policy = rules(packet)
     obs = [k for k, c in packet["cards"].items() if c["use"] == "observation"]
@@ -115,16 +154,21 @@ def prompt(packet, role, turns):
         "supports 只填 observation 编号，至少一个，不能编造。constraints 必须逐项复制 required_constraints 全部编号，无则空数组。"
         "被否决的假设只能作为反证，不能支持方向；描述性相关不代表因果；回顾数据不证明可成交。"
         "置信度为0至100整数，是本角色判断把握度。缺证据仍引用可见观察说明缺口并 ABSTAIN。falsifier 要可观察、可推翻。"
-        "不输出交易指令。上游发言只供质疑，不能作新事实。编号只写在数组中。"
+        "不输出交易指令。上游发言仅供质疑，编号只写数组。理由约80字，反证约35字，只引用1至3条直接用到的证据。"
     )
     if "equity" in packet["scope"]["modules"]:
         system += (
-            "金额单位元；pct 为百分数、pp 为百分点。quarterly 是最新单季，previous_quarter 是相邻上季，ytd 是年初累计。"
-            "profit_bridge 为收入变化乘去年同期归母净利率、本季收入乘净利率变化的机械拆分，不能推断原因。"
-            "valuation_history 为不含当日的最多252个历史交易日；peers 是同日同行业剔除本股的宽样本，正倍数、中秩分位，不能当公允估值。"
-            "现金流只允许在 supports 引用对应 ref 后，独立成句照抄 verified_cash_coverage 的 text（含句号），或完全省略；禁止另算、改写或与归母利润相除。"
-            "若有 sensitivity，它是按市值÷假定PE、10%股价回报及不变股本的条件测算；不是事实、预测或买卖信号。"
-            "三季报下的 q4_required 是以全年利润支撑现价所需第四季归母。请针对已给的数字讨论利润率能否延续；不要把有数据的项目说成缺失。"
+            "金额元；pct百分数，pp百分点；quarterly单季，previous_quarter上季，ytd累计。"
+            "profit_bridge是同比机械拆分，不推断原因。估值分位为此前最多252日或同日剔除本股的行业宽样本（正倍数，中秩）。"
+            "现金指标和估值门槛由程序单列，正文请省略这两类数字；引用现金须带对应ref并独立照抄已核验原句。"
+            "sensitivity仅是假定PE、不变股本下的条件测算，非预测。TTM不是全年或四季度。"
+            "证伪优先用实际可观察的单季毛利率、营收或归母增速，不得把已低于的门槛说成未来跌破。"
+        )
+    if "etf" in packet["scope"]["modules"]:
+        system += (
+            "折溢价只认相同行情日的收盘价与单位净值；last_matched 的 period 若不是 day，只是旧参考。"
+            "prior_median_pct 是行情日之前最多20个同日配对的中位数。净值可见时间晚于收盘，不能据此推断盘中套利。"
+            "不要猜测申赎、持仓或具体替代品。区分场内价格和净值变化。"
         )
     info = dict(
         role=role,
@@ -134,12 +178,22 @@ def prompt(packet, role, turns):
         allowed_supports=obs,
         required_constraints=packet["required_constraints"],
         policy=policy,
-        prior=[dict(role=t["role"], **t["opinion"]) for t in turns[-12:]],
+        prior=_prior(role, turns),
     )
     if "equity" in packet["scope"]["modules"]:
         info["verified_cash_coverage"] = cash_facts(packet)
+    if "etf" in packet["scope"]["modules"]:
+        info["verified_premium"] = premium_fact(packet)
+        system += "price_vs_nav 的 above 表示溢价，买方付出额外成本；below 是折价。不要为角色立场颠倒价差。"
     if packet.get("sensitivity"):
         info["sensitivity"] = packet["sensitivity"]
+        info["ttm_vs_annual_yi"] = [
+            [r["pe"], r["ttm_position"], round(r["gap_cny"] / 1e8, 3) if r["gap_cny"] is not None else None]
+            for r in thresholds(packet)
+        ]
+        system += (
+            "ttm_vs_annual_yi=[PE,滚动归母相对年度门槛的位置,绝对差额(亿元)]。below已低于，above已高于。"
+        )
     return [("system", system), ("human", encoded(info).decode())]
 
 

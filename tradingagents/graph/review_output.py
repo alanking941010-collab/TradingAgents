@@ -117,8 +117,15 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                 except ValidationError:
                     event["result"] = "schema"
                 except ValueError as exc:
+                    # Only fixed reason codes, never user/provider text.
+                    if re.fullmatch(r"numeric [a-z ]{1,45}", str(exc)):
+                        event["detail"] = str(exc).replace(" ", "_")
                     event["result"] = (
-                        "cash_basis" if str(exc).startswith("cash commentary") else "citation_or_rule"
+                        "cash_basis"
+                        if str(exc).startswith("cash commentary")
+                        else "numeric_direction"
+                        if str(exc).startswith("numeric")
+                        else "citation_or_rule"
                     )
                 else:
                     event.update(
@@ -135,7 +142,8 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                 "human",
                 "本角色上次未通过 " + event["result"] + "。只重答本角色，严格遵守 Opinion 字段类型及字数。"
                 "supports 填1至6个不重复的 allowed_supports 编号；constraints 逐字复制 required_constraints，空则 []。"
-                "编号不写入正文。reason 与 falsifier 不能相同。股票评审请省略有误的现金指标，或引用对应卡并单独照抄已核验整句。",
+                "编号只写在数组。请省略现金、PE门槛和利润金额，核对方向。ETF价格高于净值是溢价而非折让。"
+                + event.get("detail", ""),
             ),
         ]
     raise ValueError("role validation exhausted")
