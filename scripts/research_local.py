@@ -14,6 +14,8 @@ def main():
     p.add_argument("question")
     p.add_argument("--as-of", required=True)
     p.add_argument("--iv-mode", choices=("auto", "review", "strict"), default="auto")
+    p.add_argument("--iv-archive", type=Path, help="read a saved IV vintage instead of current quote tables")
+    p.add_argument("--iv-basis", choices=("close", "settle", "both"), default="close")
     p.add_argument("--trade-date")
     p.add_argument("--symbol")
     p.add_argument("--intent", default="auto")
@@ -36,6 +38,16 @@ def main():
     p.add_argument("--settle-forecast", help="forecast digest to review for this security")
     p.add_argument("--alpha-evidence", type=Path, help="verified AlphaLab experiment directory")
     a = p.parse_args()
+    if a.iv_archive and (
+        a.with_skills
+        or a.account
+        or a.state_dir
+        or a.alpha_snapshot
+        or a.experience_dir
+        or a.alpha_evidence
+        or a.format != "json"
+    ):
+        p.error("IV vintage queries are standalone local JSON only")
     if (a.forecast_json or a.settle_forecast) and not a.experience_dir:
         p.error("experience directory required")
     if a.forecast_json and a.settle_forecast:
@@ -64,6 +76,8 @@ def main():
             compare_etf=a.compare_etf,
             full_text=a.full_text,
             iv_mode=a.iv_mode,
+            iv_archive=a.iv_archive,
+            iv_basis=a.iv_basis,
             iopv=json.loads(a.iopv_json.read_text(encoding="utf8")) if a.iopv_json else None,
         )
         if a.experience_dir:

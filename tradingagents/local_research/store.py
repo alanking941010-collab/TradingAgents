@@ -260,6 +260,8 @@ def research(
     iopv=None,
     full_text=False,
     iv_mode="auto",
+    iv_archive=None,
+    iv_basis="close",
 ):
     req = route(
         question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, task=task, iv_mode=iv_mode
@@ -316,6 +318,19 @@ def research(
             },
         )
 
+    if iv_archive is not None:
+        if account is not None or any((iopv, compare_etf, full_text)):
+            raise ValueError("public IV snapshot only")
+        from .iv_history import archived_request
+        from .identity import identify
+
+        req["iv_basis"] = iv_basis
+        archived_request(req, iv_archive, iv_basis, save, limits)
+        req["iv_version"] = next((v["version"] for v in data.values()), None)
+        req["task_id"] = identify(req)
+        return result("LIMITED" if limits or not sources else "OK")
+    if iv_basis != "close":
+        raise ValueError("select an IV archive for settlement research")
     if account is not None:
         if "portfolio" not in modules:
             raise ValueError("explicit portfolio request required for private data")

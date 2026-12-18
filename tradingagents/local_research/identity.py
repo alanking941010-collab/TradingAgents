@@ -33,6 +33,8 @@ def identify(req):
         "task",
     )
     fields += tuple(k for k in ("relation", "targets", "subject", "sessions", "start_date") if k in req)
+    if "iv_basis" in req:
+        fields += ("iv_basis", "iv_version")
     if "iv_mode" in req:
         fields += ("iv_mode",)
     if "evidence_options" in req:
