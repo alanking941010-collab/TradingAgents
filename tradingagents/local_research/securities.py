@@ -50,6 +50,7 @@ def surface(db, name):
     if name not in {
         *FIELDS,
         *ANN_FIELDS,
+        "fina_indicator",
         "stock_basic",
         "bak_basic",
         "daily_basic",
@@ -343,6 +344,9 @@ def stock(db, r, save, data, limits, *, full_text=False):
         save(k, h.get(max(h, default="")))
     if histories["income"]:
         data["financials"] = financials(histories, limits)
+        from .equity_review import metrics
+
+        save("equity_review", metrics(db, statement_request, histories, data["financials"]))
         refs = []
         for k, h in histories.items():
             for period, v in h.items():

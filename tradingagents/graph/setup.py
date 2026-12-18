@@ -136,9 +136,9 @@ class GraphSetup:
         self.connect_decision_edges(workflow)
         return workflow
 
-    def setup_evidence_graph(self, packet, analysts, trace):
+    def setup_evidence_graph(self, packet, analysts, trace, attempts=None):
         from .evidence_graph import build
-        return build(self, packet, analysts, trace)
+        return build(self, packet, analysts, trace, attempts=attempts)
 
     def connect_decision_edges(self, workflow):
         """Both modes share the same debate, risk and manager routing."""

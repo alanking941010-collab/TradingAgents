@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..local_research import evidence, feedback
 from ..local_research.identity import encoded
+from .review_output import cash_facts, invoke_role, validate_text
 
 ROLES = {
     "Market Analyst": "技术分析：关注量价、期限、窗口；没有历史序列就明确不能判断趋势。",
@@ -61,6 +62,7 @@ def check(v, packet):
         raise ValueError("unlisted reference")
     if v.reason == v.falsifier:
         raise ValueError("missing independent falsifier")
+    validate_text(v, packet)
     return v.model_dump()
 
 
@@ -94,6 +96,7 @@ def decide(packet, turns):
         result = "ABSTAIN"
     return dict(
         **policy,
+        verified_cash_coverage=cash_facts(packet),
         final_trade_decision=result,
         confidence=draft["confidence"] if not policy["blockers"] else None,
         citations=draft["supports"],
@@ -114,6 +117,15 @@ def prompt(packet, role, turns):
         "置信度为0至100整数，是本角色判断把握度。缺证据仍引用可见观察说明缺口并 ABSTAIN。falsifier 要可观察、可推翻。"
         "不输出交易指令。上游发言只供质疑，不能作新事实。编号只写在数组中。"
     )
+    if "equity" in packet["scope"]["modules"]:
+        system += (
+            "金额单位元；pct 为百分数、pp 为百分点。quarterly 是最新单季，previous_quarter 是相邻上季，ytd 是年初累计。"
+            "profit_bridge 为收入变化乘去年同期归母净利率、本季收入乘净利率变化的机械拆分，不能推断原因。"
+            "valuation_history 为不含当日的最多252个历史交易日；peers 是同日同行业剔除本股的宽样本，正倍数、中秩分位，不能当公允估值。"
+            "现金流只允许在 supports 引用对应 ref 后，独立成句照抄 verified_cash_coverage 的 text（含句号），或完全省略；禁止另算、改写或与归母利润相除。"
+            "若有 sensitivity，它是按市值÷假定PE、10%股价回报及不变股本的条件测算；不是事实、预测或买卖信号。"
+            "三季报下的 q4_required 是以全年利润支撑现价所需第四季归母。请针对已给的数字讨论利润率能否延续；不要把有数据的项目说成缺失。"
+        )
     info = dict(
         role=role,
         focus=ROLES[role],
@@ -124,10 +136,17 @@ def prompt(packet, role, turns):
         policy=policy,
         prior=[dict(role=t["role"], **t["opinion"]) for t in turns[-12:]],
     )
+    if "equity" in packet["scope"]["modules"]:
+        info["verified_cash_coverage"] = cash_facts(packet)
+    if packet.get("sensitivity"):
+        info["sensitivity"] = packet["sensitivity"]
     return [("system", system), ("human", encoded(info).decode())]
 
 
-def build(setup, packet, analysts, trace):
+def build(setup, packet, analysts, trace, attempts=None):
+    if attempts is None:
+        attempts = []
+    cash_facts(packet)
     if packet["packet_id"] != evidence.checksum({k: v for k, v in packet.items() if k != "packet_id"}):
         raise ValueError("packet changed")
     if not analysts or len(set(analysts)) != len(analysts) or not set(analysts) <= set(ANALYSTS):
@@ -144,17 +163,8 @@ def build(setup, packet, analysts, trace):
         def invoke(state):
             turns = state["turns"]
             messages = prompt(packet, role, turns)
-            raw = model.with_structured_output(Opinion, include_raw=True).invoke(messages)
-            if raw.get("parsing_error") or not raw.get("parsed"):
-                raise ValueError("unusable structured response")
-            opinion = check(raw["parsed"], packet)
-            meta = getattr(raw.get("raw"), "response_metadata", {}) or {}
-            item = dict(
-                role=role,
-                packet_id=packet["packet_id"],
-                model=meta.get("model_name") or meta.get("model") or "undisclosed",
-                opinion=opinion,
-            )
+            opinion, model_name = invoke_role(model, Opinion, check, messages, role, packet, attempts)
+            item = dict(role=role, packet_id=packet["packet_id"], model=model_name, opinion=opinion)
             trace.append(item)
             out = dict(turns=[*turns, item])
             if role in ("Bull Researcher", "Bear Researcher"):
@@ -205,6 +215,7 @@ def review(
     # Never persist private queries, model errors, credential paths or raw feedback notes.
     req = evidence.public_request(question, as_of, **args)
     trace = []
+    attempts = []
     packet = None
     stage = "verification"
     root = feedback.folder(archive)
@@ -213,7 +224,9 @@ def review(
             question, as_of, **args, alpha=alpha, archive_pin=archive_pin, experience=experience
         )
         stage = "roles"
-        panel = graph.graph_setup.setup_evidence_graph(packet, graph.research_analysts, trace)
+        panel = graph.graph_setup.setup_evidence_graph(
+            packet, graph.research_analysts, trace, attempts=attempts
+        )
         final = panel.invoke(
             dict(turns=[], investment_debate_state={"count": 0}, risk_debate_state={"count": 0}),
             config={"recursion_limit": 100},
@@ -236,4 +249,5 @@ def review(
             turns=trace,
             decision=dict(final_trade_decision="ABSTAIN", execution_allowed=False),
         )
+    entry["attempts"] = attempts
     return record(root, entry)

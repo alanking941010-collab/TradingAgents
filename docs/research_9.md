@@ -30,9 +30,16 @@ Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alp
 - `REVIEWED` 表示角色审查和规则检查完成。实验被否决时返回 `NO_SIGNAL`，只针对这次研究的信号。资料缺失或纯回顾时最终判断为 `ABSTAIN`。`FAILED` 表示核验或执行失败，仅作排错，不作为金融反证。两种记录都写入 `decision/<内容摘要>.json` 并读回；记录中包含各轮引用和模型名称。
 - 历史反证只在满足标的、时间和预测研究范围时作为约束引用。过去的模型发言不作为新事实。历史观点的实际表现仍通过 8F 预测反馈入口重新评分。账户资料仅在原有本地流程中处理。
 
+## 股票盈利与估值评审
+
+- 单股财报评审保留最新单季、相邻上季、累计同比、利润增量拆分、估值历史及剔除本股的同行汇总。金额以元计，`_pct` 为百分数，`_pp` 为百分点。估值分位使用当日前最多 252 个交易日，正倍数、并列取中秩；同业是同日行业宽样本，不直接代表合理估值。扣非利润只在当时可见且可以从累计数拆出时展示。利润率项包括交叉项，不能据此认定涨价或产品升级。
+- `cash_coverage` 使用同一合并范围、同一期间的近四季经营现金流与合并净利润，年末直接取年报，其他期间使用上年年报加本期累计减上年同期。缺项、错期或分母非正时不计算，`CASH_COVERAGE_UNAVAILABLE` 阻止方向性判断。`verified_cash_coverage` 由代码复算，角色如需提及该指标，应引用对应卡片并使用核验原句。检查覆盖常见现金流表述，并不验证所有自然语言推断。
+- 显式单股估值问题提供 `sensitivity`。15、18、20 倍是压力测试参数；按当前市值反推年度归母要求、10% 股价回报所需的年度归母，以及仅同年三季报可推的四季度缺口。它们不是可引用的预测。已有滚动利润低于门槛时，应描述还需补足多少，不应把条件门槛说成即将跌破的已实现利润。
+- `attempts` 记录同一次评审的角色、尝试序号、模型、耗时、可获得的用量和结果码。结构解析、字段、引用、约束或现金表述未通过时仅重试当前角色，每个角色最多三次。已接受角色不重放。传输异常不在此层重试；失败记录保持 `FAILED / ABSTAIN`，不得当作成功观点。`cash_basis` 是现金表述未通过核验，不能推断每一次都是算错分母。诊断不保存被拒绝的原文。
+
 ## 验证
 
 ```bash
-.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
+.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
 .venv/bin/python -B -m pytest -q -p no:cacheprovider
 ```

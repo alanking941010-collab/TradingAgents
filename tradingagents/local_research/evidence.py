@@ -104,7 +104,12 @@ def reviewed(path, packet, archive_pin=None):
 FIELDS = {
     "price": "close",
     "valuation": "pe_ttm pb market_cap_cny",
-    "financials": "ttm.parent_profit ttm.revenue ttm.operating_cash quality.liabilities_to_assets",
+    "financials": (
+        "ttm.parent_profit ttm.revenue quality.liabilities_to_assets ytd.parent_profit.amount "
+        "ytd.parent_profit.yoy_pct ytd.revenue.amount ytd.revenue.yoy_pct"
+    ),
+    "valuation_history": "observations pe_ttm.n pe_ttm.median pe_ttm.rank_pct pb.n pb.median pb.rank_pct",
+    "peers": "universe_ex_target pe_ttm.n pe_ttm.median pe_ttm.rank_pct pb.n pb.median pb.rank_pct",
     "future": "close settle oi vol",
     "weekly_stock": "computed_change",
     "warrants": "volume change",
@@ -253,6 +258,10 @@ def prepare(
             )
             if field in ("price", "future") and val.get("trade_date") == day and number(val.get("close")):
                 anchors.add(leg)
+            if field in ("valuation_history", "peers"):
+                period = val.get("through") if field == "valuation_history" else val.get("trade_date")
+                if period != day or row.get("valuation", {}).get("trade_date") != day:
+                    continue
             if field == "volatility":
                 if (
                     not val.get("verification", {}).get("verified")
@@ -265,6 +274,23 @@ def prepare(
                 if "rv_term" in val:
                     found += [x for x in refs if x["field"] == "contract_rv"]
             add(field, leg, _values(field, val), found, period=period)
+        if "financials" in row:
+            review = row.get("equity_review", {})
+            found = [t for t in refs if t["field"] == "equity_review"]
+            if review and (not found or review["end"] != row["financials"]["period"] or review["end"] > day):
+                raise ValueError("misaligned equity evidence")
+            for name in ("quarterly", "previous_quarter", "profit_bridge", "cash_coverage"):
+                values = {k: round(v, 6) for k, v in review.get(name, {}).items() if number(v)}
+                if name == "cash_coverage" and len(values) != 3:
+                    limits.append("CASH_COVERAGE_UNAVAILABLE")
+                    continue
+                add(
+                    name,
+                    leg,
+                    values,
+                    found,
+                    period=review.get("previous_end" if name == "previous_quarter" else "end"),
+                )
     if r.get("relation") == "fund_overlap" and "overlap" in data:
         anchors.update(targets)
     if set(targets) != anchors or not cards:
@@ -366,6 +392,12 @@ def prepare(
         required_constraints=constraints,
         limits=sorted(set(limits)),
     )
+    if r["modules"] == ["equity"] and not r.get("relation") and "valuation" in scope["focus"]:
+        from .equity_review import sensitivity
+
+        scenario = sensitivity(cards)
+        if scenario:
+            out["sensitivity"] = scenario
     out["packet_id"] = checksum(out)
     return out
 
