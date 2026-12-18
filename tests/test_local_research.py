@@ -352,13 +352,8 @@ def test_4a_reject_provider_override_and_authored_external_tools(stores, monkeyp
 
 
 def test_4a_leg_mismatch_suppresses_spread(stores):
-    with sqlite3.connect(stores[2]) as db:
-        db.executescript("""
-          create table option_contracts(ts_code,underlying_symbol,metal,exercise_price);
-          insert into option_contracts values('A','CU2701','CU',80),('B','CU2701','CU',80);
-          create table v_cst_option_daily(ts_code,price_basis,t_basis,trade_date,iv,vol,iv_calc_at_cst);
-          insert into v_cst_option_daily values('A','close','trading_days','20261216',0.2,30,'2026-12-16T18:00:00+08:00'),('B','settle','trading_days','20261216',0.2,30,'2026-12-16T18:00:00+08:00');
-        """)
+    from tests.iv_inputs import populate
+    populate(stores[2], second_basis='settle')
     p = research("铜 IV", DAY)
     assert "UNVERIFIED_IV_BASIS" in p["limits"] and "spread_term_vp" not in p["data"]["volatility"]
     with sqlite3.connect(stores[2]) as db:

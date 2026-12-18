@@ -167,82 +167,66 @@ def future(db, req, save, limits):
     save("future", None)
 
 
-def _options(db, req, save):
+def _options(db, req, save, limits):
+    from .iv_verification import verify
+
+    cut = req["as_of"]
+    mode = req["iv_mode"]
     terms = [req["product"], req["trade_date"]]
     cond = "metal=? AND trade_date=?"
     if req["contract"]:
         cond += " AND underlying_symbol=?"
         terms.append(req["contract"].split(".")[0])
-    v = _one(
-        _select(
-            db,
-            "v_cst_iv_rv_spread",
-            "trade_date,metal,underlying_symbol,forward,atm_iv,atm_volume,term_trading_days,rv_cc_20d,rv_term,annualization,term_validity",
-            cond,
-            terms,
-            "trade_date DESC,atm_volume DESC",
-            req,
-            stamp="calc_at_cst",
-        )
+    rows = _select(
+        db, "v_cst_iv_rv_spread", "*", cond, terms, "atm_volume DESC", req, stamp="calc_at_cst", limit=2
     )
-    if v and (
-        v["annualization"] != 252
-        or v["term_validity"] != "ok"
+    if not rows:
+        limits.append("IV_SUMMARY_NOT_VISIBLE_AT_CUTOFF")
+        save("volatility", None)
+        return
+    if len(rows) != 1:
+        limits.append("IV_AMBIGUOUS_SUMMARY")
+        save("volatility", None)
+        return
+    v = rows[0]
+    if (
+        v["term_validity"] != "ok"
+        or v["annualization"] != 252
         or not v["term_trading_days"]
         or v["term_trading_days"] < 1
-        or not v["forward"]
-        or v["forward"] <= 0
-        or not v["atm_iv"]
-        or v["atm_iv"] <= 0
     ):
-        v = None
-    if v:
-        v["basis"] = "futures close; volume-weighted precomputed IV, verify option leg bases separately"
-        # Legacy RV uses a rolling series; it is never the same-delivery spread numerator.
-        v["continuous_rv_diagnostic"] = {
-            "rv_term": v.pop("rv_term"),
-            "rv_cc_20d": v.pop("rv_cc_20d"),
-            "roll_risk": True,
-        }
-        v["legs_verified"] = False
-        if db.execute("SELECT 1 FROM sqlite_master WHERE name='v_cst_option_daily'").fetchone():
-            dated = db.execute("SELECT 1 FROM sqlite_master WHERE name='v_cst_option_contracts'").fetchone()
-            extra = (
-                " AND o.updated_at_cst<=? AND c.updated_at_cst<=? AND (c.maturity_repaired_at_cst is null OR c.maturity_repaired_at_cst<=?)"
-                if dated
-                else ""
-            )
-            contracts = "v_cst_option_contracts" if dated else "option_contracts"
-            legs = db.execute(
-                f"""SELECT o.price_basis,o.t_basis,count(*),sum(o.vol),sum(o.iv*o.vol),max(o.iv_calc_at_cst)
-                FROM v_cst_option_daily o JOIN {contracts} c ON c.ts_code=o.ts_code
-                WHERE o.trade_date=? AND c.underlying_symbol=? AND c.metal=? AND o.iv IS NOT NULL
-                  AND abs(c.exercise_price-?)*1.0/ ? <=0.03 AND o.vol>0 AND o.iv_calc_at_cst<=? {extra}
-                GROUP BY o.price_basis,o.t_basis""",
-                (
-                    v["trade_date"],
-                    v["underlying_symbol"],
-                    req["product"],
-                    v["forward"],
-                    v["forward"],
-                    min(v["known_at"], req["as_of"]),
-                    *((v["known_at"],) * 3 if dated else ()),
-                ),
-            ).fetchall()
-            if len(legs) == 1:
-                basis, term, n, vol, weighted, latest = legs[0]
-                v.update(leg_basis=basis, leg_count=n, leg_stamp=latest)
-                v["legs_verified"] = bool(
-                    basis == "close"
-                    and term == "trading_days"
-                    and vol
-                    and vol == v["atm_volume"]
-                    and math.isclose(weighted / vol, v["atm_iv"], abs_tol=1e-9)
-                )
-                if v["legs_verified"]:
-                    v["basis"] = "option close + futures close; trading days / 252"
-        if not v["legs_verified"]:
-            v.pop("spread_term_vp", None)
+        limits.append(
+            "IV_EXCLUDED:" + str(v["term_validity"]) if v["term_validity"] != "ok" else "IV_TERM_MISMATCH"
+        )
+        save("volatility", None)
+        return
+    if not v["forward"] or v["forward"] <= 0 or not v["atm_iv"] or v["atm_iv"] <= 0:
+        limits.append("IV_INVALID_SUMMARY")
+        save("volatility", None)
+        return
+    # Do not leak precomputed continuous-contract spreads via SELECT *.
+    keep = "trade_date metal underlying_symbol forward atm_iv atm_volume atm_legs maturity_date term_trading_days annualization term_validity known_at source".split()
+    diagnostic = dict(rv_term=v.get("rv_term"), rv_cc_20d=v.get("rv_cc_20d"), roll_risk=True)
+    v = {k: v[k] for k in keep if k in v}
+    try:
+        check = verify(db, v, cut, mode)
+    except (sqlite3.OperationalError, KeyError, IndexError, TypeError, ValueError, ArithmeticError):
+        check = dict(mode=mode, cutoff=cut, verified=False, reason_codes=["IV_INPUT_SCHEMA_OR_VALUE_INVALID"])
+    limits.extend(check["reason_codes"])
+    v["verification"] = check
+    v["continuous_rv_diagnostic"] = diagnostic
+    v["legs_verified"] = check["verified"]
+    v["basis"] = "unverified summary, not usable as evidence"
+    if check["verified"]:
+        v.update(
+            leg_basis="close",
+            leg_count=check["leg_count"],
+            leg_stamp=check["known_at"],
+            known_at=check["known_at"],
+            basis="option close + futures close; trading days / 252",
+            stored_atm_iv=v["atm_iv"],
+            atm_iv=check["recomputed_iv"],
+        )
     if v and db.execute("select 1 from sqlite_master where name='v_cst_contract_realized_vol'").fetchone():
         hf = _select(
             db,
@@ -275,8 +259,11 @@ def research(
     compare_etf=None,
     iopv=None,
     full_text=False,
+    iv_mode="auto",
 ):
-    req = route(question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, task=task)
+    req = route(
+        question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, task=task, iv_mode=iv_mode
+    )
     data = {}
     limits = []
     sources = []
@@ -310,6 +297,10 @@ def research(
     def result(state):
         from .identity import digest, encoded
 
+        # Record a run timestamp, never substitute it for the time the inputs became available.
+        if "iv_mode" in req:
+            req["iv_checked_at"] = dt.datetime.now(CST).isoformat(timespec="seconds")
+
         return dict(
             req,
             status=state,
@@ -318,7 +309,7 @@ def research(
             sources=sources,
             vintage={
                 "mode": "retrospective"
-                if req["as_of"][:10].replace("-", "") > req["trade_date"]
+                if req.get("iv_mode") == "review" or req["as_of"][:10].replace("-", "") > req["trade_date"]
                 else "as_known",
                 "source_versions_sha256": digest(encoded([sources, data])),
                 "first_publication_proven": False,
@@ -409,9 +400,11 @@ def research(
             f = data.get("future")
             collect(
                 "SHFE_OPTIONS",
-                lambda db, r, add: _options(db, dict(r, contract=f["ts_code"]) if f else r, add),
+                lambda db, r, add: _options(db, dict(r, contract=f["ts_code"]) if f else r, add, limits),
             )
             v = data.get("volatility")
+            if v and (not f or f["trade_date"] != req["trade_date"]):
+                limits.append("TUSHARE_CONTRACT_OR_DAY_MISSING")
             if v and not v["legs_verified"]:
                 limits.append("UNVERIFIED_IV_BASIS")
             if (
@@ -424,12 +417,23 @@ def research(
             elif (
                 not f.get("close")
                 or not v.get("forward")
-                or not math.isclose(f["close"], v["forward"], abs_tol=1e-8)
+                or not math.isclose(f["close"], v["forward"], abs_tol=1e-8, rel_tol=0)
             ):
                 limits.append("FORWARD_CLOSE_MISMATCH")
             if v and any(x in limits for x in ("UNALIGNED_CONTRACT_OR_DAY", "FORWARD_CLOSE_MISMATCH")):
                 v.pop("spread_term_vp", None)
-            elif v and v["legs_verified"] and f["trade_date"] == req["trade_date"]:
+                v["basis"] = "unverified summary, not usable as evidence"
+                v["legs_verified"] = False
+                v["verification"]["verified"] = False
+                v["verification"]["reason_codes"].extend(
+                    k for k in ("FORWARD_CLOSE_MISMATCH", "UNALIGNED_CONTRACT_OR_DAY") if k in limits
+                )
+            elif v and f and v["legs_verified"] and f["trade_date"] == req["trade_date"]:
+                combined = max(v["known_at"], f["known_at"], data.get("mapping", {}).get("known_at", ""))
+                v["known_at"] = v["verification"]["known_at"] = combined
+                for src in sources:
+                    if src["field"] == "volatility":
+                        src["known_at"] = combined
                 from .commodity import matched_rv
 
                 rv = collect("TUSHARE", lambda db, r, add: matched_rv(db, r, f, int(v["term_trading_days"])))

@@ -120,6 +120,7 @@ def _options(p, m):
         or v["trade_date"] != p["trade_date"]
         or v.get("leg_basis") != "close"
         or not v.get("legs_verified")
+        or not v.get("verification", {}).get("verified")
     ):
         raise ValueError("unverified contract/basis")
     F = v["forward"]

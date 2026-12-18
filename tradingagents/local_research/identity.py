@@ -33,6 +33,8 @@ def identify(req):
         "task",
     )
     fields += tuple(k for k in ("relation", "targets", "subject", "sessions", "start_date") if k in req)
+    if "iv_mode" in req:
+        fields += ("iv_mode",)
     if "evidence_options" in req:
         fields += ("evidence_options",)
     return digest(encoded(["4b.1", {k: req.get(k) for k in fields}]))

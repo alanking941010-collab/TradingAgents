@@ -13,6 +13,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("question")
     p.add_argument("--as-of", required=True)
+    p.add_argument("--iv-mode", choices=("auto", "strict", "review"), default="auto")
     p.add_argument("--trade-date", required=True)
     p.add_argument("--symbol")
     p.add_argument("--task")
@@ -22,7 +23,9 @@ def main():
     p.add_argument("--experience-dir", type=Path)
     p.add_argument("--live", action="store_true", help="send only public evidence cards to the shared models")
     a = p.parse_args()
-    evidence.public_request(a.question, a.as_of, symbol=a.symbol, trade_date=a.trade_date, task=a.task)
+    evidence.public_request(
+        a.question, a.as_of, symbol=a.symbol, trade_date=a.trade_date, task=a.task, iv_mode=a.iv_mode
+    )
     root = feedback.folder(a.archive)
     if not a.live:
         out = evidence.prepare(
@@ -34,6 +37,7 @@ def main():
             alpha=a.alpha_evidence,
             archive_pin=a.archive_pin,
             experience=a.experience_dir,
+            iv_mode=a.iv_mode,
         )
         print(json.dumps(out, ensure_ascii=False, allow_nan=False))
         return 0
@@ -58,6 +62,7 @@ def main():
         alpha_evidence=a.alpha_evidence,
         archive_pin=a.archive_pin,
         experience_dir=a.experience_dir,
+        iv_mode=a.iv_mode,
     )
     item = state["evidence_review"]
     assert signal is None

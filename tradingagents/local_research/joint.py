@@ -177,6 +177,7 @@ def joint(r, data, limits, sources):
             r["as_of"],
             trade_date=r["trade_date"],
             symbol=symbol,
+            iv_mode=r.get("iv_mode", "auto"),
         )
         kind = p["modules"][0]
         d = p["data"]
@@ -208,6 +209,7 @@ def joint(r, data, limits, sources):
             continue
         if options and FUT.fullmatch(symbol) and not d.get("volatility", {}).get("legs_verified"):
             limits.append("IV_EVIDENCE_REQUIRED:" + symbol)
+            limits.extend(symbol + ":" + x for x in p["limits"] if "IV_" in x or "MISMATCH" in x)
         if relation != "calendar_spread" or "sessions" in r or "start_date" in r:
             with closing(_connect("TUSHARE")) as db:
                 series = panel(db, r, leg.get("ts_code", symbol), kind)

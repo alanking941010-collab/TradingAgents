@@ -13,6 +13,7 @@ def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("question")
     p.add_argument("--as-of", required=True)
+    p.add_argument("--iv-mode", choices=("auto", "review", "strict"), default="auto")
     p.add_argument("--trade-date")
     p.add_argument("--symbol")
     p.add_argument("--intent", default="auto")
@@ -62,6 +63,7 @@ def main():
             task=a.task,
             compare_etf=a.compare_etf,
             full_text=a.full_text,
+            iv_mode=a.iv_mode,
             iopv=json.loads(a.iopv_json.read_text(encoding="utf8")) if a.iopv_json else None,
         )
         if a.experience_dir:

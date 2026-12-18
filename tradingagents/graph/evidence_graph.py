@@ -199,8 +199,9 @@ def review(
     alpha=None,
     archive_pin=None,
     experience=None,
+    iv_mode="auto",
 ):
-    args = dict(trade_date=trade_date, symbol=symbol, intent=intent, task=task)
+    args = dict(trade_date=trade_date, symbol=symbol, intent=intent, task=task, iv_mode=iv_mode)
     # Never persist private queries, model errors, credential paths or raw feedback notes.
     req = evidence.public_request(question, as_of, **args)
     trace = []

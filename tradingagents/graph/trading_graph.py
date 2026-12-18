@@ -290,7 +290,7 @@ class TradingAgentsGraph:
         task=None,
         state_dir=None,
         resume=False,
-        note=None,
+        note=None,iv_mode='auto',
     ):
         """Read-only local research. Private memory requires an explicit storage root."""
         from tradingagents.local_research import research
@@ -299,7 +299,7 @@ class TradingAgentsGraph:
         if (resume or note is not None) and state_dir is None:
             raise ValueError("private state directory required")
         packet = research(
-            question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, account=account, task=task
+            question, as_of, symbol=symbol, trade_date=trade_date, intent=intent, account=account, task=task,iv_mode=iv_mode
         )
         if state_dir is not None and packet["status"] != "NEEDS_INPUT":
             return persist(packet, state_dir, resume=resume, note=note)
@@ -321,7 +321,7 @@ class TradingAgentsGraph:
         evidence_archive=None,
         alpha_evidence=None,
         archive_pin=None,
-        experience_dir=None,
+        experience_dir=None,iv_mode="auto",
     ):
         """Private data stays local. Evidence review needs a separate explicit opt-in."""
         if evidence_archive is not None:
@@ -330,7 +330,7 @@ class TradingAgentsGraph:
             from .evidence_graph import review
             item = review(self, question or '', as_of or trade_date, archive=evidence_archive,
                           trade_date=trade_date, symbol=company_name, intent=intent, task=task,
-                          alpha=alpha_evidence, archive_pin=archive_pin, experience=experience_dir)
+                          alpha=alpha_evidence, archive_pin=archive_pin, experience=experience_dir,iv_mode=iv_mode)
             return {'evidence_review': item, 'final_trade_decision':item['decision']['final_trade_decision']}, None
         if any(x is not None for x in (alpha_evidence,archive_pin,experience_dir)):
             raise ValueError('explicit evidence archive required')
@@ -349,11 +349,11 @@ class TradingAgentsGraph:
                 task=task,
                 state_dir=state_dir,
                 resume=resume,
-                note=note,
+                note=note,iv_mode=iv_mode,
             )
             return {"research": packet, "final_trade_decision": "LOCAL_RESEARCH_ONLY"}, None
         try:
-            request = route("", as_of or trade_date, trade_date=trade_date if as_of else None, symbol=company_name, intent=intent, task=task)
+            request = route("", as_of or trade_date, trade_date=trade_date if as_of else None, symbol=company_name, intent=intent, task=task,iv_mode=iv_mode)
         except ValueError:
             if as_of is not None or intent != "auto":
                 raise

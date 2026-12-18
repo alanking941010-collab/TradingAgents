@@ -15,8 +15,12 @@ def checksum(obj):
     return digest(encoded(obj))
 
 
-def public_request(question, as_of, *, trade_date=None, symbol=None, task=None, intent="auto"):
-    r = route(question, as_of, trade_date=trade_date, symbol=symbol, task=task, intent=intent)
+def public_request(
+    question, as_of, *, trade_date=None, symbol=None, task=None, intent="auto", iv_mode="auto"
+):
+    r = route(
+        question, as_of, trade_date=trade_date, symbol=symbol, task=task, intent=intent, iv_mode=iv_mode
+    )
     if (
         not r["modules"]
         or not set(r["modules"]) <= {"equity", "etf", "commodity", "options"}
@@ -147,8 +151,9 @@ def prepare(
     alpha=None,
     archive_pin=None,
     experience=None,
+    iv_mode="auto",
 ):
-    args = dict(trade_date=trade_date, symbol=symbol, intent=intent, task=task)
+    args = dict(trade_date=trade_date, symbol=symbol, intent=intent, task=task, iv_mode=iv_mode)
     r = public_request(question, as_of, **args)
     if archive_pin and not alpha:
         raise ValueError("archive requires an experiment")
@@ -181,6 +186,10 @@ def prepare(
         relation=r.get("relation"),
         mode=packet["vintage"]["mode"],
     )
+    if "iv_mode" in r:
+        scope["iv_mode"] = r["iv_mode"]
+        if r["iv_mode"] == "review":
+            scope["mode"] = "retrospective"
     scope["focus"] = [
         label
         for label, pattern in (
@@ -246,11 +255,13 @@ def prepare(
                 anchors.add(leg)
             if field == "volatility":
                 if (
-                    not val.get("legs_verified")
+                    not val.get("verification", {}).get("verified")
+                    or not val.get("legs_verified")
                     or "FORWARD_CLOSE_MISMATCH" in limits
                     or "UNALIGNED_CONTRACT_OR_DAY" in limits
                 ):
                     continue
+                found += [x for x in refs if x["field"] in ("future", "mapping")]
                 if "rv_term" in val:
                     found += [x for x in refs if x["field"] == "contract_rv"]
             add(field, leg, _values(field, val), found, period=period)

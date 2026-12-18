@@ -9,6 +9,10 @@ from .commodity import exact, local_date, numeric, positive, rows, wrap
 from .store import _stamp, _ts
 
 TEMPLATES = {
+    "AD": ("再生铝供给", "汽车铸件需求"),
+    "SS": ("不锈钢产量", "终端订单"),
+    "RB": ("钢厂螺纹产量", "建筑需求"),
+    "HC": ("热卷产量", "制造业需求"),
     "CU": ("精炼铜产出及矿端", "电网、家电与制造业"),
     "AL": ("原铝产量、电力与氧化铝", "建筑、交通与包装"),
     "AO": ("铝土矿、氧化铝产能", "电解铝开工"),

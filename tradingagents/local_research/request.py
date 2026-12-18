@@ -14,6 +14,12 @@ ALIASES = {
     "沪金": "AU",
     "白银": "AG",
     "沪银": "AG",
+    "铸造铝合金": "AD",
+    "再生铸造铝合金": "AD",
+    "螺纹钢": "RB",
+    "热轧卷板": "HC",
+    "热卷": "HC",
+    "不锈钢": "SS",
     "氧化铝": "AO",
     "铝": "AL",
     "锌": "ZN",
@@ -24,7 +30,7 @@ ALIASES = {
     "东山精密": "002384.SZ",
     "中韩半导体ETF": "513310.SH",
 }
-METALS = ("CU", "AU", "AG", "AL", "ZN", "NI", "PB", "SN", "AO")
+METALS = ("CU", "AU", "AG", "AL", "ZN", "NI", "PB", "SN", "AO", "AD", "RB", "HC", "SS")
 NAMES = dict(
     COPPER="CU",
     GOLD="AU",
@@ -37,7 +43,7 @@ NAMES = dict(
     TIN="SN",
     ALUMINA="AO",
 )
-FUT = re.compile(r"(CU|AU|AG|AL|ZN|NI|PB|SN|AO)(\d{4})?(?:\.SHF)?")
+FUT = re.compile(r"(CU|AU|AG|AL|ZN|NI|PB|SN|AO|AD|RB|HC|SS)(\d{4})?(?:\.SHF)?")
 STOCK = re.compile(r"\d{6}\.(?:SH|SZ|BJ)")
 
 
@@ -73,7 +79,7 @@ def normalize(symbol):
     raise ValueError("supply an exact instrument code")
 
 
-def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=None):
+def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=None, iv_mode="auto"):
     from .identity import identify
 
     if task is not None and (not isinstance(task, str) or not task.strip() or len(task) > 200):
@@ -130,10 +136,29 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
             )
         )
     )
-    for word in ("沪铜", "沪金", "沪银", "铜", "黄金", "白银", "氧化铝", "铝", "锌", "镍", "铅", "锡"):
+    for word in (
+        "再生铸造铝合金",
+        "铸造铝合金",
+        "螺纹钢",
+        "热轧卷板",
+        "热卷",
+        "不锈钢",
+        "沪铜",
+        "沪金",
+        "沪银",
+        "铜",
+        "黄金",
+        "白银",
+        "氧化铝",
+        "铝",
+        "锌",
+        "镍",
+        "铅",
+        "锡",
+    ):
         q = re.sub(re.escape(word) + r"\s*(?=\d{4}(?!\d))", lambda _: ALIASES[word], q)
     codes = re.findall(
-        r"(?<![A-Z0-9])(?:\d{6}\.(?:SH|SZ|BJ)|(?:CU|AU|AG|AL|ZN|NI|PB|SN|AO)(?:\d{4})?(?:\.SHF)?)(?![A-Z0-9.])",
+        r"(?<![A-Z0-9])(?:\d{6}\.(?:SH|SZ|BJ)|(?:CU|AU|AG|AL|ZN|NI|PB|SN|AO|AD|RB|HC|SS)(?:\d{4})?(?:\.SHF)?)(?![A-Z0-9.])",
         q.upper(),
     )
     hits = list(dict.fromkeys(normalize(x) for x in codes))
@@ -269,6 +294,16 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         request["sessions"] = int(span[1])
     if len(dates) == 2:
         request["start_date"] = dates[0]
+    if iv_mode not in ("auto", "review", "strict"):
+        raise ValueError("invalid iv_mode")
+    if "options" in modules and "commodity" in modules:
+        from .iv_verification import select_mode
+
+        if re.search("严格回测|历史回测|回测|point.in.time", q, re.I):
+            if iv_mode == "review":
+                raise ValueError("backtest cannot use review mode")
+            iv_mode = "strict"
+        request["iv_mode"], request["as_of"] = select_mode(request, iv_mode)
     request["task_id"] = identify(request)
     return request
 

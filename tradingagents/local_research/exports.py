@@ -21,8 +21,35 @@ def render_brief(packet):
         or "portfolio" in packet["modules"]
     ):
         raise ValueError("no shareable market observations")
+
+    # Never forward a diagnostic-only estimate to a downstream model.
+    def safe(row):
+        if isinstance(row, list):
+            return [safe(x) for x in row]
+        if not isinstance(row, dict):
+            return row
+        return {
+            k: safe(v)
+            for k, v in row.items()
+            if k != "volatility"
+            or (isinstance(v, dict) and v.get("legs_verified") and v.get("verification", {}).get("verified"))
+        }
+
+    packet = dict(packet, data=safe(packet["data"]))
     # Do not put arbitrary prompts, account information or DB paths in a brief.
-    fields = ("symbol", "modules", "trade_date", "as_of", "status", "limits", "sources", "data", "skills")
+    fields = (
+        "symbol",
+        "modules",
+        "trade_date",
+        "as_of",
+        "status",
+        "limits",
+        "sources",
+        "data",
+        "skills",
+        "iv_mode",
+        "iv_checked_at",
+    )
     return (
         "只依据以下本地公开市场数据，先核日期、限制和单位；不得将过期值称为当前值，不调用外部数据：\n"
         + json.dumps(
