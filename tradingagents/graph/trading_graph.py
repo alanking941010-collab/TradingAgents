@@ -318,8 +318,22 @@ class TradingAgentsGraph:
         resume=False,
         note=None,
         as_of=None,
+        evidence_archive=None,
+        alpha_evidence=None,
+        archive_pin=None,
+        experience_dir=None,
     ):
-        """Portfolio or explicitly local input never enters a model graph."""
+        """Private data stays local. Evidence review needs a separate explicit opt-in."""
+        if evidence_archive is not None:
+            if any(x is not None for x in (account, state_dir, note)) or resume:
+                raise ValueError('private data cannot enter a model review')
+            from .evidence_graph import review
+            item = review(self, question or '', as_of or trade_date, archive=evidence_archive,
+                          trade_date=trade_date, symbol=company_name, intent=intent, task=task,
+                          alpha=alpha_evidence, archive_pin=archive_pin, experience=experience_dir)
+            return {'evidence_review': item, 'final_trade_decision':item['decision']['final_trade_decision']}, None
+        if any(x is not None for x in (alpha_evidence,archive_pin,experience_dir)):
+            raise ValueError('explicit evidence archive required')
         from copy import copy
         from tradingagents.local_research import route, using_request
         from tradingagents.local_research.identity import scoped_config

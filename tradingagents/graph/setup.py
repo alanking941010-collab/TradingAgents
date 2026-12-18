@@ -133,7 +133,15 @@ class GraphSetup:
             else:
                 workflow.add_edge(current_clear, "Bull Researcher")
 
-        # Add remaining edges
+        self.connect_decision_edges(workflow)
+        return workflow
+
+    def setup_evidence_graph(self, packet, analysts, trace):
+        from .evidence_graph import build
+        return build(self, packet, analysts, trace)
+
+    def connect_decision_edges(self, workflow):
+        """Both modes share the same debate, risk and manager routing."""
         workflow.add_conditional_edges(
             "Bull Researcher",
             self.conditional_logic.should_continue_debate,
