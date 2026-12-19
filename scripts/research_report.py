@@ -26,6 +26,10 @@ def main():
         type=Path,
         help="Explicitly archive the public Markdown projection via local ov_notes.py",
     )
+    p.add_argument("--review-root", type=Path, help="Public review archive (review:CUyymm only)")
+    p.add_argument("--review-ref", help="Exact decision SHA-256")
+    p.add_argument("--review-task")
+    p.add_argument("--review-question")
     a = p.parse_args()
     print(
         generate(
@@ -36,6 +40,10 @@ def main():
             account=a.account,
             iv_archive=a.iv_archive,
             ov_script=a.ov_script,
+            review_root=a.review_root,
+            review_ref=a.review_ref,
+            review_task=a.review_task,
+            review_question=a.review_question,
         )
     )
 

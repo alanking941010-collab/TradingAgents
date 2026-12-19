@@ -117,7 +117,13 @@ def render(model, path):
                 if j == 1:
                     p.alignment = WD_ALIGN_PARAGRAPH.RIGHT
         para("如何解读", 11, ink, True, 15, 3)
-        para(s["note"], 10, muted, False, 0, 4)
+        if "citations" in s:
+            for paragraph in s["note"].splitlines():
+                if paragraph:
+                    para(paragraph, 10, ink, False, 0, 6)
+            para("引用编号  " + "  ".join(s["citations"]), 8.5, teal, False, 4, 2)
+        else:
+            para(s["note"], 10, muted, False, 0, 4)
         for warning in s["warnings"]:
             para(warning, 9.5, amber, True, 2, 2)
         para("数据来源与可见时间", 10, ink, True, 10, 3)

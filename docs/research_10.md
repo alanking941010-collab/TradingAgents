@@ -16,3 +16,14 @@ python -B -X utf8 scripts/research_report.py --item portfolio --account "$ACCOUN
 ```
 
 输出目录选在仓库外。`report.docx` 与 `report.md` 同源。用报告编号、任务编号及输入版本对照 `report.json` 和 `inputs.json`；`manifest.json` 给出文件摘要。可调用 `tradingagents.local_research.reporting.verify(directory)` 校验文件并从输入重算指标；本地摘要用于发现意外改动，不是数字签名。样本为本地数据复盘，不代表经过第九项实时多角色评审。验证命令：`.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_research_report.py`。
+
+## 沪铜公开评审 → 研究报告
+
+WSL 直接读 Windows 的 WAL 文件可能遇到间歇 I/O 故障。对已批准的公开商品＋期权单标的研究，在 WSL 进程设置 `TRADINGAGENTS_NATIVE_REVIEW_PYTHON` 为受信任 Windows Python 的 WSL 绝对路径。由该解释器在 Windows 原生只读查询，WSL 验证任务和证据指纹；不与数据库路径覆盖、外部实验或经验包混用。普通入口不变。读库故障与同日收盘缺失分别报错，不以旧行情替代。用同时安装项目依赖和 python-docx 的 Python：
+
+```bash
+python scripts/review_evidence.py "$QUESTION" --symbol CU2701 --trade-date "$DAY" --as-of "$CUT" --iv-mode review --task "$TASK" --archive "$ROOT" --live
+python scripts/research_report.py --item review:CU2701 --trade-date "$DAY" --as-of "$CUT" --review-root "$ROOT" --review-ref "$REF" --review-question "$QUESTION" --review-task "$TASK" --out "$OUTPUT"
+```
+
+`REF` 取首条命令成功返回的 reference。生成报告不调用模型。报告先按原问题重取，核对截止、合约、任务、卡片版本、裁决摘要与全部角色引用，重放裁决。错误或缺失时拒绝出报。仅限本地公开研究，不能与私有组合、自动归档或其他项目混用。每页附证据编号，原始卡和逐角色意见见 inputs.json。单个月差反转、数据可见日和汇总波动率均不足以证明全曲线反转、官方发布日期和具体跳空时段。

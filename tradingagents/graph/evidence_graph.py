@@ -9,8 +9,10 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..local_research import evidence, feedback
 from ..local_research.identity import encoded
+from .review_context import compact, require_visible, role_cards, routed
 from .review_numbers import premium_fact, thresholds, validate_numbers
 from .review_output import cash_facts, invoke_role, validate_text
+from .review_quality_gate import HINTS, assignment
 
 ROLES = {
     "Market Analyst": "技术分析：关注量价、期限、窗口；没有历史序列就明确不能判断趋势。",
@@ -96,7 +98,8 @@ def decide(packet, turns):
     for t in turns:
         if t["role"] not in ROLES or t["packet_id"] != packet["packet_id"]:
             raise ValueError("packet changed")
-        check(t["opinion"], packet)
+        checked = check(t["opinion"], packet)
+        require_visible(checked, packet, t["role"])
     if policy["excluded_signals"]:
         result = "NO_SIGNAL"
     elif policy["blockers"]:
@@ -138,23 +141,28 @@ def _prior(role, turns):
     else:
         relevant = set()
     result = []
-    seen = set()
+    seen = {}
     for t in turns:
         v = t["opinion"]
         name = t["role"]
         row = {"role": name, "stance": v["stance"]}
         if name in relevant or v["stance"] in ("NEGATIVE", "POSITIVE"):
             for k in ("reason", "falsifier"):
-                if v[k] not in seen:
+                if v[k] in seen:
+                    row[k + "_ref"] = seen[v[k]]
+                else:
                     row[k] = v[k]
-                    seen.add(v[k])
+                    seen[v[k]] = f"{len(result)}.{k}"
         result.append(row)
     return result
 
 
 def prompt(packet, role, turns):
     policy = rules(packet)
-    obs = [k for k, c in packet["cards"].items() if c["use"] == "observation"]
+    visible = role_cards(packet, role)
+    obs = [k for k, c in visible.items() if c["use"] == "observation"]
+    if routed(packet):
+        obs.sort()
     system = (
         "你是投研审查员。只用提供的公开证据，不补行情、事件或预测。返回结构化 Opinion，中文简短说明。"
         "supports 只填 observation 编号，至少一个，不能编造。constraints 必须逐项复制 required_constraints 全部编号，无则空数组。"
@@ -176,18 +184,30 @@ def prompt(packet, role, turns):
             "prior_median_pct 是行情日之前最多20个同日配对的中位数。净值可见时间晚于收盘，不能据此推断盘中套利。"
             "不要猜测申赎、持仓或具体替代品。区分场内价格和净值变化。"
         )
-    if "options" in packet["scope"]["modules"] and "commodity" in packet["scope"]["modules"]:
+    fields = {c["field"] for c in visible.values()}
+    joint = {"commodity", "options"} <= set(packet["scope"]["modules"])
+    if joint:
         system += (
-            "期货按固定交割月。contract_rv 是起止收盘间 observations 个交易日收益的样本标准差，hf_rv 为对应分钟总方差年化。"
-            "value 和 iv 为小数；points 为波动率点。IV−RV 正仅表示高于同窗历史RV，负表示低于；绝不能据此断言低估、高估或能获利。"
-            "理由和反证都须核对月份、样本数和基准。引用RV数值请写成 CU月份 的 N日RV为XX% 并引该卡。无同步盘口不得声称可成交。"
-            "跨式回放为历史标记，开仓及每日收盘整数手期货对冲，最后清仓，金额人民币；卖方也扣成本。沪铜仓单、周库存单位均为吨，席位为手。不同回看窗口不是时间变化。不要由不同窗口推断趋势。优先引与本角色相关的仓单、席位、曲线、月度IV、高频或跨式证据。"
+            "固定交割月；仓单及周库存分日期、单位吨，前20席多减空是手，非客户持仓。无同步盘口不得声称可成交。"
         )
+        if "warrants" in fields:
+            system += "warrants.volume是期末仓单余额，change是净变化，均不能推出注销量。周库存和仓单按各自period陈述。"
+        if "supply_demand" in fields and packet["scope"]["symbols"][0].startswith("CU"):
+            system += "ICSG refined_balance 与 sa_refined_balance 单位千吨，负缺口正盈余，除以10得万吨。"
+        if fields & {"contract_rv", "volatility", "month_iv", "hf_rv"}:
+            system += (
+                "contract_rv 仅为同月日频收盘收益样本标准差，结算IV也对比收盘RV，hf_rv 是分钟总方差年化；observations 为交易日数，iv 和 value 为小数。"
+                "按 verified_volatility 的 symbol、iv_basis 核对。IV−RV 点差仅描述与同窗历史RV的关系，不能据此推测错价、盈亏或趋势。"
+                "正文和反证优先定性，不重复数表。写RV数值须写明合约、窗口和频率并引用相应RV卡。"
+            )
+        if fields & {"straddle_close", "straddle_settle"}:
+            system += "跨式为一次历史路径的收盘和结算标记，开仓及每日收盘整数手期货对冲，最后清仓；买卖双方净额各扣示例成本，单位元。"
+
     info = dict(
         role=role,
         focus=ROLES[role],
         scope=packet["scope"],
-        cards=packet["cards"],
+        cards=visible,
         allowed_supports=obs,
         required_constraints=packet["required_constraints"],
         policy=policy,
@@ -198,29 +218,79 @@ def prompt(packet, role, turns):
     if "etf" in packet["scope"]["modules"]:
         info["verified_premium"] = premium_fact(packet)
         system += "price_vs_nav 的 above 表示溢价，买方付出额外成本；below 是折价。不要为角色立场颠倒价差。"
-    if "options" in packet["scope"]["modules"] and "commodity" in packet["scope"]["modules"]:
+    if joint:
         from .volatility_review import verified
 
-        info["verified_volatility"] = verified(packet)
-        if any(c["field"] == "month_iv" for c in packet["cards"].values()):
+        facts = verified(packet)
+        if routed(packet):
+            compact(info, facts)
+            system += "仓单与周库存的业务日期只用各卡period，known_at只是可见时点。不推断发布时间或跳空时段。跨式只比较同一合约同一买卖方。单个月差反转不等于全曲线反转；反证只说局部价差，不推断全曲线。"
+            duties = assignment(packet["scope"], visible, role)
+            if duties:
+                info["key_evidence"] = duties
+                system = system.replace("只引用1至3条直接用到的证据", "引用1至6条直接用到的证据")
+                system += (
+                    "务必在reason中照录key_evidence的observation并简述其影响，supports包含其全部refs。"
+                    + "".join(HINTS[k] for k in duties)
+                )
+            if "curve" in fields:
+                system += "近高远低称Backwardation，近低远高称Contango。反证只写价格关系。只分析有直接引用的月份，避免跨月泛化。"
+            if "supply_demand" in fields and packet["scope"]["symbols"][0].startswith("CU"):
+                system += "ICSG两项余额均为全球精炼铜，sa表示季调。月报与当日仓单不同时。"
+            if "sign_settle_minus_close" in info:
+                system += "换手和费用比较取sign_settle_minus_close的符号：负表示结算更低；别由损益倒推。"
+            if "net_sign_close_then_settle" in info:
+                system += (
+                    "净损益符号见 net_sign_close_then_settle，按收盘、结算排序，正盈利负亏损。"
+                    "按合约同侧比较，首尾同号表示盈亏方向不变。切勿与IV减RV的符号混淆。"
+                )
+            if role == "Conservative Analyst" and "hf_rv" in fields:
+                system += "核实高频总波动和连续部分，引用hf_rv；分钟频率只认minutes，frequency_days=1是日频。"
             system += (
-                "沪铜：ICSG refined_balance 与 sa_refined_balance 单位千吨，负为缺口正为盈余；千吨数除以10才是万吨数。"
-                "仓单变化和库存变化是吨，分别注明日期；前20席多减空是手，非客户持仓。"
-                "IV、RV数值已由程序复算，勿用不同回看窗口推断时间趋势。定性判断优先。"
+                "每卡按 card_defaults、同名 field_defaults、单卡依次覆盖。只引用 allowed_supports。"
+                "你仅见职责内的卡，缺项不代表全市场缺失。上游发言仅供质疑，不作事实依据。"
             )
+            for row in info["prior"]:
+                for key in ("reason", "falsifier"):
+                    if key in row:
+                        row[key] = re.sub(
+                            r"E[0-9a-f]{10}", lambda m: m[0] if m[0] in visible else "〔上游引用〕", row[key]
+                        )
+            if role in ("News Analyst", "Social Analyst"):
+                system += (
+                    "仓单、席位和价格只是背景，不能代替新闻或社交数据。无直接证据时引用背景说明缺口并弃权。"
+                )
+            if role in ("Trader", "Conservative Analyst"):
+                system += "对照收盘、结算两套跨式的成本及对冲结果并分别引用，标记日数不等于交易次数。"
+        else:
+            info["verified_volatility"] = facts
+        if any(c["field"] == "month_iv" for c in packet["cards"].values()):
             specialties = {
                 "Market Analyst": ("seat_positioning", "curve"),
                 "Fundamentals Analyst": ("warrants", "supply_demand"),
                 "Bull Researcher": ("month_iv", "hf_rv"),
                 "Bear Researcher": ("month_iv", "straddle_settle"),
                 "Trader": ("straddle_close", "straddle_settle"),
-                "Conservative Analyst": ("straddle_close", "hf_rv"),
-                "Portfolio Manager": ("month_iv", "straddle_close"),
+                "Conservative Analyst": ("straddle_close", "straddle_settle", "hf_rv"),
+                "Portfolio Manager": ("month_iv", "straddle_close", "straddle_settle"),
             }
             focus = specialties.get(role, ())
             if focus:
-                info["priority_refs"] = [k for k, c in packet["cards"].items() if c["field"] in focus][:8]
-                system += "优先核实并引用 priority_refs 中与判断直接相关的记录；跨式 buyer_net 已扣示例成本，不能当成实际成交。"
+                required = [ref for duty in info.get("key_evidence", {}).values() for ref in duty["refs"]]
+                anchor = packet["scope"]["symbols"][0]
+                candidates = sorted(
+                    (k for k, c in visible.items() if c["field"] in focus and k in obs),
+                    key=lambda k: (visible[k]["scope"] != anchor, focus.index(visible[k]["field"]), k),
+                )
+                if role == "Conservative Analyst" and required:
+                    candidates = [
+                        k
+                        for k in candidates
+                        if visible[k]["scope"] == anchor
+                        and visible[k]["field"] in ("straddle_close", "straddle_settle")
+                    ]
+                info["priority_refs"] = list(dict.fromkeys(required + candidates))[:6]
+                system += "优先核实并引用 priority_refs 中与判断直接相关的记录。"
 
     if packet.get("sensitivity"):
         info["sensitivity"] = packet["sensitivity"]
@@ -231,6 +301,8 @@ def prompt(packet, role, turns):
         system += (
             "ttm_vs_annual_yi=[PE,滚动归母相对年度门槛的位置,绝对差额(亿元)]。below已低于，above已高于。"
         )
+    if any("reason_ref" in row or "falsifier_ref" in row for row in info["prior"]):
+        system += "prior 中重复原文用 _ref 引回首处，格式为从0起的行号.字段。"
     return [("system", system), ("human", encoded(info).decode())]
 
 

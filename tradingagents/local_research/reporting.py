@@ -311,7 +311,13 @@ def compose(packets, private=False):
     d = packets[0]["trade_date"]
     cut = packets[0]["as_of"]
     check(day(d) <= clock(cut).strftime("%Y%m%d"))
-    sections = [section(p, private) for p in packets]
+    if any("review_record" in p for p in packets):
+        from .review_report import sections_for
+
+        check(not private and len(packets) == 1, "public standalone review required")
+        sections = sections_for(packets[0])
+    else:
+        sections = [section(p, private) for p in packets]
     return dict(
         schema="research.report.v1",
         private=private,
@@ -350,7 +356,14 @@ def markdown(model):
             "|---|---:|---|",
         ] + ["| " + " | ".join(row) + " |" for row in s["rows"]]
         text += (
-            ["", s["note"], *s["warnings"], "", "来源与可见时间（北京时间）："]
+            [
+                "",
+                s["note"],
+                *s["warnings"],
+                *(["引用编号：" + "、".join(s["citations"])] if "citations" in s else []),
+                "",
+                "来源与可见时间（北京时间）：",
+            ]
             + ["- " + v for v in source_lines(s)]
             + ["", "任务：" + s["task"], "输入版本：" + s["version"]]
         )
@@ -421,7 +434,35 @@ def _archive(path, script):
     (path / "archive.json").write_bytes(encoded(ack))
 
 
-def generate(items, trade_date, as_of, root, *, account=None, iv_archive=None, ov_script=None):
+def generate(
+    items,
+    trade_date,
+    as_of,
+    root,
+    *,
+    account=None,
+    iv_archive=None,
+    ov_script=None,
+    review_ref=None,
+    review_root=None,
+    review_task=None,
+    review_question=None,
+):
+    review_args = (review_root, review_ref, review_task, review_question)
+    if any(x is not None for x in review_args) or any(i.startswith("review:") for i in items):
+        check(
+            len(items) == 1
+            and re.fullmatch(r"review:CU[0-9]{4}", items[0])
+            and all(review_args)
+            and account is None
+            and iv_archive is None
+            and ov_script is None,
+            "public standalone review required",
+        )
+        from .review_report import load_review
+
+        packets = [load_review(items[0].split(":")[1], trade_date, as_of, *review_args)]
+        return save(compose(packets), packets, root)
     private = account is not None
     check(items and len(items) <= 12 and len(set(items)) == len(items))
     check(

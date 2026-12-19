@@ -9,6 +9,9 @@ from time import monotonic
 from langchain_core.exceptions import OutputParserException
 from pydantic import ValidationError
 
+from .review_context import require_visible, restore_cards, role_cards, routed
+from .review_quality_gate import HINTS, assignment
+
 MAX_ATTEMPTS = 3
 # A role may use the exact verified sentence as an independent, cited statement.
 CASH_WORDS = re.compile(
@@ -91,6 +94,17 @@ def _metadata(raw, event):
 def invoke_role(model, schema, validator, messages, role, packet, attempts):
     runner = model.with_structured_output(schema, include_raw=True)
     work = messages
+    if routed(packet):
+        expected = role_cards(packet, role)
+        wire = json.loads(messages[1][1])
+        if (
+            wire["role"] != role
+            or wire.get("key_evidence", {}) != assignment(packet["scope"], expected, role)
+            or restore_cards(wire) != expected
+            or set(wire["allowed_supports"]) != {k for k, c in expected.items() if c["use"] == "observation"}
+            or wire["required_constraints"] != packet["required_constraints"]
+        ):
+            raise ValueError("invalid role context")
     for attempt in range(1, MAX_ATTEMPTS + 1):
         started = monotonic()
         event = dict(
@@ -101,6 +115,9 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
             usage={},
             result="provider_error",
         )
+        if routed(packet):
+            event["visible_refs"] = sorted(expected)
+            event["prompt_chars"] = sum(len(text) for _, text in work)
         try:
             try:
                 raw = runner.invoke(work)
@@ -114,6 +131,7 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
             else:
                 try:
                     opinion = validator(raw["parsed"], packet)
+                    require_visible(opinion, packet, role)
                 except ValidationError:
                     event["result"] = "schema"
                 except ValueError as exc:
@@ -143,11 +161,20 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                 "本角色上次未通过 " + event["result"] + "。只重答本角色，严格遵守 Opinion 字段类型及字数。"
                 "supports 填1至6个不重复的 allowed_supports 编号；constraints 逐字复制 required_constraints，空则 []。"
                 + (
-                    "只引用本角色实际使用的编号。窗口或引用错时用对应合约的 contract_rv 编号，金额、期限不确定则仅作定性判断。沪铜仓单单位为吨，IV减历史RV仅是比较，不推断错价。"
+                    "只用当前可见卡片，编号只写数组。省略不确定的数值和窗口，说明判断依据和证伪条件。禁止从历史价差推断错价。"
                     if "options" in packet["scope"]["modules"]
                     else "编号只写在数组。请省略现金、PE门槛和利润金额，核对方向。ETF价格高于净值是溢价而非折让。"
                 )
-                + event.get("detail", ""),
+                + event.get("detail", "")
+                + (
+                    "。请在理由照录key_evidence的观察并说明影响，引用全部指定编号。"
+                    + "".join(HINTS[k] for k in wire["key_evidence"])
+                    + "。必引事实和编号："
+                    + json.dumps(wire["key_evidence"], ensure_ascii=False)
+                    + "。先复制 observation 至 reason，再说明影响。只引用确实用到的证据，勿抄写额外数字。"
+                    if routed(packet) and wire.get("key_evidence")
+                    else ""
+                ),
             ),
         ]
     raise ValueError("role validation exhausted")

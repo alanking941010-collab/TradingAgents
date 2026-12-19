@@ -321,8 +321,8 @@ def research(
     if iv_archive is not None:
         if account is not None or any((iopv, compare_etf, full_text)):
             raise ValueError("public IV snapshot only")
-        from .iv_history import archived_request
         from .identity import identify
+        from .iv_history import archived_request
 
         req["iv_basis"] = iv_basis
         archived_request(req, iv_archive, iv_basis, save, limits)
@@ -375,7 +375,18 @@ def research(
             with closing(_connect(dbname)) as db:
                 return fn(db, req, save)
         except (OSError, sqlite3.Error, ValueError) as ex:
-            limits.append(dbname + ":" + type(ex).__name__)
+            name = getattr(ex, "sqlite_errorname", "") or ""
+            disk_failure = name.startswith(
+                (
+                    "SQLITE_IOERR",
+                    "SQLITE_CANTOPEN",
+                    "SQLITE_BUSY",
+                    "SQLITE_LOCKED",
+                    "SQLITE_CORRUPT",
+                    "SQLITE_NOTADB",
+                )
+            ) or str(ex).lower() in ("disk i/o error", "database is locked", "unable to open database file")
+            limits.append(dbname + ":" + ("IO_FAILURE" if disk_failure else type(ex).__name__))
 
     if "equity" in modules:
         from .securities import stock

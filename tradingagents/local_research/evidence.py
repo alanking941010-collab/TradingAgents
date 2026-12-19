@@ -164,7 +164,18 @@ def prepare(
     r = public_request(question, as_of, **args)
     if archive_pin and not alpha:
         raise ValueError("archive requires an experiment")
+    from .native_review import native_prepare
+
+    native = native_prepare(r, question, as_of, args, extras=(alpha, archive_pin, experience))
+    if native is not None:
+        return native
     packet = research(question, as_of, **args)
+    if r["modules"] == ["commodity", "options"] and not r.get("relation"):
+        for problem in packet.get("limits", []):
+            if re.fullmatch(
+                r"(TUSHARE|METALS|SHFE_OPTIONS):(?:IO_FAILURE|DatabaseError|OSError|PermissionError)", problem
+            ):
+                raise ValueError("source unavailable: " + problem)
     if (
         packet.get("task_id") != identify(r)
         or identify(packet) != identify(r)
@@ -307,7 +318,8 @@ def prepare(
     if r.get("relation") == "fund_overlap" and "overlap" in data:
         anchors.update(targets)
     if set(targets) != anchors or not cards:
-        raise ValueError("missing exact market anchor")
+        missing = ",".join(sorted(set(targets) - anchors)) or "empty evidence"
+        raise ValueError(f"missing exact market anchor: {missing} on {day} by {cut}")
     if "calendar_spread" in data:
         add(
             "left_minus_right",

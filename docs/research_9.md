@@ -41,7 +41,11 @@ Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alp
 
 - 单股估值审查将 `verified_thresholds` 与结论一起存档。按原有 15/18/20 倍假设复核年度归母要求及 10% 股价回报门槛；`ttm_position` 从已实现滚动归母相对年度要求出发，`below` 表示未达到，`gap_cny` 为差额绝对值（元），不是四季度预测。仅同年三季报可计算四季度所需金额。
 - 角色理由与反证中的常见中文滚动盈利、全年和四季度金额表述按单位、倍数和方向复核，错配按 `numeric_direction` 只重试当前角色。相等不是突破或跌破。此规则不覆盖所有自然语言、条件链和未来路径，不应替代人工复核。
-- 所有角色保留相同公开证据、引用规则、限制和否决条件；前序发言仅传角色及立场、相关上游与多空方向的论据和反证，重复的同文内容只发送一次。完整发言仍在决定归档。比较优化时分别报告固定发言回放的字符数和真实完成轮全部尝试的 token 数；另列失败的调试轮，不能直接据此认定账单降幅。
+- 归档保留完整公开证据包和原始发言。所有角色保留相同的时点、限制及否决条件，前序发言保留各方立场、决策依赖和多空异议的论据与反证。同文只传一次，后续 `_ref` 用零起始的 `行号.字段` 指回首次出现的原文。模型只能引用本角色可见的观察卡，程序在角色输出和最终裁决两处复核。
+- 单标的 `commodity + options` 且含 `month_iv` 时按职责分发：市场看量价、曲线、席位，基本面看现货、基差、仓单、库存和供需，新闻与情绪只把市场数据当背景；多空与研究经理比较方向和期限，交易员看双口径账本及波动率，三位风控分别核查机会、压力和交易假设，投资经理接收全包。约束卡、未知字段始终可见。其他研究路径沿用全包。
+- 在角色消息中按 `card_defaults → field_defaults[field] → 单卡` 还原同名元数据，`review_context.restore_cards()` 逐卡校验。价差只传可见引用对应的记录，保留月份、样本数、价格基准、点差及方向，完整原始数值在关联卡中。归档的 `attempts` 对此路径逐次记录 `visible_refs` 和 `prompt_chars`（系统及消息文本，含重试说明，不含模型协议费用）。
+- 沪铜角色额外核对仓单余额与注销量、库存日期、常见仓单单位、现货对期货升贴水和跨式净损益反号、费用与换手方向说法。收盘、结算按同月同路径及同一买卖方比较，不能用 IV−RV 的符号代替。校验不覆盖所有自然语言表述。
+- 基准对比按同一公开包、同一组历史发言、原角色顺序统计首轮消息字符数。实跑另按全部尝试统计输入、输出和总 token，并单列失败轮。比较裁决、限制和引用；单样本不能直接推断长期账单降幅。
 - ETF 的 `premium_reference` 同时提供此前最多 20 个配对日的样本数量、至少 3 对才计算的中位数。必须核对 `period` 与行情日；旧配对不构成当日净值，事后净值不构成盘中套利证据。单只 ETF 的 `verified_premium` 由同日同标的收盘价与单位净值复算；高于净值为溢价，低于为折价。理由和反证中常见的折溢价方向错误会触发角色级重试。
 
 ## 公开期权对冲与沪铜复盘
@@ -53,9 +57,19 @@ Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alp
 - `straddle_close` 与 `straddle_settle` 为最近五个交易日区间的独立历史重估。按起点收盘最近的双腿行权价固定合约，每腿 10 手、每手 5 吨，期权和期货示例单边成本 15 元和 75 元。开仓即 Delta 对冲，逐日收盘整数手调整，第六个标记日清仓。`gross_i` 为各区间费前变动，`buyer_net`、`seller_net` 各自扣成本。缺项时保留限制。复盘不表示可成交，不能据此发布交易信号。
 - 示例：`scripts/review_evidence.py '沪铜期权开仓即对冲，每日收盘再平衡，IV 与 RV 如何？' --symbol CU2701 --trade-date 20261218 --as-of 2026-12-19T08:13:54+08:00 --iv-mode review --archive <独立目录>`。先预览，核对后才显式加 `--live`。旧样本按时间和数据版本复核，不用当前行情填补。
 
+## 沪铜术语与关键证据
+
+在单一沪铜月度期权联合评审中，程序从本角色可见、截止时已知的观察卡计算 `key_evidence`。角色提交前校验材料，提交后和最终裁决时用原卡重新计算；错误只重试当前角色，达到上限后按原流程弃权。没有合格卡时不编造数据。
+
+- 市场分析员按同日交割月顺序核对全部相邻收盘价，并引用曲线各月。近高远低是 Backwardation，近低远高是 Contango；横盘和非单调分别标注。反证中的未来假设独立校验，单对月差改变不必然让整条曲线反转。
+- 基本面分析员引用 ICSG 全球精炼铜平衡，分别列出未季调与季调值，区分正负、千吨和万吨。月度报告不能替代国内供需或同日仓单。`known_at` 是可见时点，不能单凭它断言官方发布时间。
+- 保守风控须引用锚定合约同一观察起止日及收益样本数、年化 252 的高频卡，优先 5 分钟，缺失再看 15 分钟；核对总 RV、连续 RV 并解释日内对冲的局限。两个波动率直接相减不能归因为跳空。无同窗数据时禁止拿异月或不同窗口填补。
+
+这些规则校验常见措辞及关键字段，未覆盖全部自然语言判断。验收分别检查原始证据包、各角色实际引用、裁决可重放性和交易限制，冻结包复验只覆盖评审环节。
+
 ## 验证
 
 ```bash
-.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_option_panel.py tests/test_review_numbers.py tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
+.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_review_quality_gate.py tests/test_review_context.py tests/test_option_panel.py tests/test_review_numbers.py tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
 .venv/bin/python -B -m pytest -q -p no:cacheprovider
 ```
