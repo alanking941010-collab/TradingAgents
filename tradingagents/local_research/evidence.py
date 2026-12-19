@@ -116,7 +116,9 @@ FIELDS = {
     "basis": "legs.anchor.spot_minus_futures",
     "supply_demand": "refined_production refined_usage refined_balance sa_refined_balance",
     "volatility": "atm_iv term_trading_days rv_term spread_term_vp",
-    "contract_rv": "value",
+    "contract_rv": "value observations annualization",
+    "seat_positioning": "long_lots short_lots net_lots oi_lots net_share_pct",
+    "spot": "value",
     "premium_reference": "last_matched.close last_matched.unit_nav last_matched.premium_pct prior_pairs prior_median_pct",
     "lookthrough": "covered_pct unexplained_pct count",
     "requested_window": "change_pct n rv",
@@ -262,6 +264,8 @@ def prepare(
                 period = val.get("through") if field == "valuation_history" else val.get("trade_date")
                 if period != day or row.get("valuation", {}).get("trade_date") != day:
                     continue
+            if field == "warrants" and (period or "").replace("-", "") != day:
+                continue
             if field == "volatility":
                 if (
                     not val.get("verification", {}).get("verified")
@@ -273,7 +277,12 @@ def prepare(
                 found += [x for x in refs if x["field"] in ("future", "mapping")]
                 if "rv_term" in val:
                     found += [x for x in refs if x["field"] == "contract_rv"]
-            add(field, leg, _values(field, val), found, period=period)
+            values = _values(field, val)
+            if field == "contract_rv":
+                if val.get("contract") != leg or period != day or val.get("annualization") != 252:
+                    raise ValueError("wrong RV contract or day")
+                values.update(start=int(val["first"]), end=int(day), frequency_days=1)
+            add(field, leg, values, found, period=period)
         if "financials" in row:
             review = row.get("equity_review", {})
             found = [t for t in refs if t["field"] == "equity_review"]
@@ -291,6 +300,10 @@ def prepare(
                     found,
                     period=review.get("previous_end" if name == "previous_quarter" else "end"),
                 )
+    if r["modules"] == ["commodity", "options"] and not r.get("relation"):
+        from .option_panel import enrich
+
+        enrich(r, data, limits, add)
     if r.get("relation") == "fund_overlap" and "overlap" in data:
         anchors.update(targets)
     if set(targets) != anchors or not cards:
@@ -398,6 +411,8 @@ def prepare(
         scenario = sensitivity(cards)
         if scenario:
             out["sensitivity"] = scenario
+    if r["modules"] == ["commodity", "options"] and not r.get("relation"):
+        out["vintage"] = checksum([version, cards, out["limits"]])
     out["packet_id"] = checksum(out)
     return out
 

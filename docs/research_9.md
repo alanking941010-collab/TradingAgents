@@ -44,9 +44,18 @@ Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alp
 - 所有角色保留相同公开证据、引用规则、限制和否决条件；前序发言仅传角色及立场、相关上游与多空方向的论据和反证，重复的同文内容只发送一次。完整发言仍在决定归档。比较优化时分别报告固定发言回放的字符数和真实完成轮全部尝试的 token 数；另列失败的调试轮，不能直接据此认定账单降幅。
 - ETF 的 `premium_reference` 同时提供此前最多 20 个配对日的样本数量、至少 3 对才计算的中位数。必须核对 `period` 与行情日；旧配对不构成当日净值，事后净值不构成盘中套利证据。单只 ETF 的 `verified_premium` 由同日同标的收盘价与单位净值复算；高于净值为溢价，低于为折价。理由和反证中常见的折溢价方向错误会触发角色级重试。
 
+## 公开期权对冲与沪铜复盘
+
+- 单标的商品期权提问明确包含对冲或 Delta 时，“每日收盘再平衡”指调整同月期货。组合、账户、持仓和融资等个人信息仍受公开评审入口限制。未请求期权时，不加载期权叠加证据。
+- `contract_rv` 按同月期货收盘对数收益样本标准差年化，`start` 是首个基准收盘日，`end` 为行情日，`observations` 是收益个数而非价格个数。`hf_rv` 按完整交易日的分钟总方差合成，`minutes` 区分 5 和 15 分钟，`continuous` 另列。不同回看长度不证明时间趋势。
+- 指定沪铜交割月的 `review` 路径增加该月起最多四个交割月的曲线及双口径 IV，最近两个所选月补席位、高频 RV 和跨式账本。IV 按各自同月期货和期权价格反解；两者与同期限历史收盘 RV 比较，结果以波动率点表示。`verified_volatility` 提供基准、起止日、方向与引用；理由及反证中常见窗口、方向、单位错误仅重试当前角色。正负号并不证明高估、低估或未来收益。
+- 同日仓单优先用金属库。缺失时按 SHFE、CU、铜、吨筛查去重视图，逐仓校验前一交易日和数量变化。仓库名含保税不代表品种为 BC。席位按多空前二十分别核对，公开包只传汇总。供需平衡单位为千吨，仓单和周库存按各自日期分开。
+- `straddle_close` 与 `straddle_settle` 为最近五个交易日区间的独立历史重估。按起点收盘最近的双腿行权价固定合约，每腿 10 手、每手 5 吨，期权和期货示例单边成本 15 元和 75 元。开仓即 Delta 对冲，逐日收盘整数手调整，第六个标记日清仓。`gross_i` 为各区间费前变动，`buyer_net`、`seller_net` 各自扣成本。缺项时保留限制。复盘不表示可成交，不能据此发布交易信号。
+- 示例：`scripts/review_evidence.py '沪铜期权开仓即对冲，每日收盘再平衡，IV 与 RV 如何？' --symbol CU2701 --trade-date 20261218 --as-of 2026-12-19T08:13:54+08:00 --iv-mode review --archive <独立目录>`。先预览，核对后才显式加 `--live`。旧样本按时间和数据版本复核，不用当前行情填补。
+
 ## 验证
 
 ```bash
-.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_review_numbers.py tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
+.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_option_panel.py tests/test_review_numbers.py tests/test_review_quality.py tests/test_evidence_decisions.py tests/test_research_8f.py tests/test_finance_model_policy.py tests/test_research_4b.py
 .venv/bin/python -B -m pytest -q -p no:cacheprovider
 ```

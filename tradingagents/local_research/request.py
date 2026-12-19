@@ -229,6 +229,22 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         and not re.search("我的|账户|组合|净资产|再平衡|融资|我的仓位", z)
     ):
         portfolio = False
+    if "再平衡" in z:
+        # Only an explicit option hedge on a single futures product can disambiguate this term.
+        private = personal or bool(
+            re.search(
+                r"账户|帐户|组合|持仓(?!量|变化|排名|增减)|仓位|集中度|净资产|权益账户|融资|风险贡献|我的|敞口|保证金余额|PORTFOLIO|ACCOUNT",
+                z,
+            )
+        )
+        hedge = re.search(r"对冲|DELTA|Δ", focus)
+        if private:
+            if intent not in ("auto", "portfolio", "protection"):
+                raise ValueError("private rebalancing cannot override account isolation")
+            portfolio = True
+            joint = None
+        elif intent == "auto" and wants and hedge and FUT.fullmatch(s) and len(hits) <= 1 and not joint:
+            portfolio = False
     if s == "PORTFOLIO":
         portfolio = True
     if portfolio:

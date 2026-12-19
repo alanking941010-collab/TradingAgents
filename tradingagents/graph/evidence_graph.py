@@ -9,8 +9,8 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from ..local_research import evidence, feedback
 from ..local_research.identity import encoded
-from .review_output import cash_facts, invoke_role, validate_text
 from .review_numbers import premium_fact, thresholds, validate_numbers
+from .review_output import cash_facts, invoke_role, validate_text
 
 ROLES = {
     "Market Analyst": "技术分析：关注量价、期限、窗口；没有历史序列就明确不能判断趋势。",
@@ -65,6 +65,9 @@ def check(v, packet):
         raise ValueError("missing independent falsifier")
     validate_text(v, packet)
     validate_numbers(v, packet)
+    from .volatility_review import validate_volatility
+
+    validate_volatility(v, packet)
     return v.model_dump()
 
 
@@ -85,6 +88,8 @@ def decide(packet, turns):
         or not set(list(ROLES)[4:]) <= {t["role"] for t in turns}
     ):
         raise ValueError("incomplete panel")
+    from .volatility_review import verified
+
     policy = rules(packet)
     draft = turns[-1]["opinion"]
     result = draft["stance"]
@@ -98,6 +103,7 @@ def decide(packet, turns):
         result = "ABSTAIN"
     return dict(
         **policy,
+        **({"verified_volatility": verified(packet)} if "options" in packet["scope"]["modules"] else {}),
         verified_cash_coverage=cash_facts(packet),
         verified_thresholds=thresholds(packet),
         verified_premium=premium_fact(packet),
@@ -170,6 +176,13 @@ def prompt(packet, role, turns):
             "prior_median_pct 是行情日之前最多20个同日配对的中位数。净值可见时间晚于收盘，不能据此推断盘中套利。"
             "不要猜测申赎、持仓或具体替代品。区分场内价格和净值变化。"
         )
+    if "options" in packet["scope"]["modules"] and "commodity" in packet["scope"]["modules"]:
+        system += (
+            "期货按固定交割月。contract_rv 是起止收盘间 observations 个交易日收益的样本标准差，hf_rv 为对应分钟总方差年化。"
+            "value 和 iv 为小数；points 为波动率点。IV−RV 正仅表示高于同窗历史RV，负表示低于；绝不能据此断言低估、高估或能获利。"
+            "理由和反证都须核对月份、样本数和基准。引用RV数值请写成 CU月份 的 N日RV为XX% 并引该卡。无同步盘口不得声称可成交。"
+            "跨式回放为历史标记，开仓及每日收盘整数手期货对冲，最后清仓，金额人民币；卖方也扣成本。沪铜仓单、周库存单位均为吨，席位为手。不同回看窗口不是时间变化。不要由不同窗口推断趋势。优先引与本角色相关的仓单、席位、曲线、月度IV、高频或跨式证据。"
+        )
     info = dict(
         role=role,
         focus=ROLES[role],
@@ -185,6 +198,30 @@ def prompt(packet, role, turns):
     if "etf" in packet["scope"]["modules"]:
         info["verified_premium"] = premium_fact(packet)
         system += "price_vs_nav 的 above 表示溢价，买方付出额外成本；below 是折价。不要为角色立场颠倒价差。"
+    if "options" in packet["scope"]["modules"] and "commodity" in packet["scope"]["modules"]:
+        from .volatility_review import verified
+
+        info["verified_volatility"] = verified(packet)
+        if any(c["field"] == "month_iv" for c in packet["cards"].values()):
+            system += (
+                "沪铜：ICSG refined_balance 与 sa_refined_balance 单位千吨，负为缺口正为盈余；千吨数除以10才是万吨数。"
+                "仓单变化和库存变化是吨，分别注明日期；前20席多减空是手，非客户持仓。"
+                "IV、RV数值已由程序复算，勿用不同回看窗口推断时间趋势。定性判断优先。"
+            )
+            specialties = {
+                "Market Analyst": ("seat_positioning", "curve"),
+                "Fundamentals Analyst": ("warrants", "supply_demand"),
+                "Bull Researcher": ("month_iv", "hf_rv"),
+                "Bear Researcher": ("month_iv", "straddle_settle"),
+                "Trader": ("straddle_close", "straddle_settle"),
+                "Conservative Analyst": ("straddle_close", "hf_rv"),
+                "Portfolio Manager": ("month_iv", "straddle_close"),
+            }
+            focus = specialties.get(role, ())
+            if focus:
+                info["priority_refs"] = [k for k, c in packet["cards"].items() if c["field"] in focus][:8]
+                system += "优先核实并引用 priority_refs 中与判断直接相关的记录；跨式 buyer_net 已扣示例成本，不能当成实际成交。"
+
     if packet.get("sensitivity"):
         info["sensitivity"] = packet["sensitivity"]
         info["ttm_vs_annual_yi"] = [

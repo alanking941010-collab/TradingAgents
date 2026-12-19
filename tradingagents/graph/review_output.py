@@ -142,7 +142,11 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                 "human",
                 "本角色上次未通过 " + event["result"] + "。只重答本角色，严格遵守 Opinion 字段类型及字数。"
                 "supports 填1至6个不重复的 allowed_supports 编号；constraints 逐字复制 required_constraints，空则 []。"
-                "编号只写在数组。请省略现金、PE门槛和利润金额，核对方向。ETF价格高于净值是溢价而非折让。"
+                + (
+                    "只引用本角色实际使用的编号。窗口或引用错时用对应合约的 contract_rv 编号，金额、期限不确定则仅作定性判断。沪铜仓单单位为吨，IV减历史RV仅是比较，不推断错价。"
+                    if "options" in packet["scope"]["modules"]
+                    else "编号只写在数组。请省略现金、PE门槛和利润金额，核对方向。ETF价格高于净值是溢价而非折让。"
+                )
                 + event.get("detail", ""),
             ),
         ]
