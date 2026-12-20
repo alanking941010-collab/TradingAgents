@@ -182,6 +182,8 @@ def enrich(r, data, limits, add):
     code = anchor.get("ts_code")
     vol = data.get("volatility") or {}
     if not code or anchor.get("trade_date") != day or not vol.get("legs_verified") or "rv_term" not in vol:
+        if r.get("product") == "AG":
+            limits.append("SILVER_PANEL_ANCHOR_UNAVAILABLE")
         if r.get("product") == "AU":
             limits.append("GOLD_PANEL_ANCHOR_UNAVAILABLE")
         return
@@ -303,7 +305,7 @@ def enrich(r, data, limits, add):
                         spread_term_vp=100 * (close["iv"] - rv["value"]),
                         expiry=int(expiry),
                     )
-                    if product == "AU":
+                    if product in ("AU", "AG"):
                         vals.update(
                             close_legs=len(close["legs"]),
                             close_volume=close["volume"],

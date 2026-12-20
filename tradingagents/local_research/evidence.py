@@ -170,7 +170,9 @@ def prepare(
     if native is not None:
         return native
     packet = research(question, as_of, **args)
-    if (r["modules"] == ["commodity", "options"] or r.get("product") == "AU") and not r.get("relation"):
+    if (r["modules"] == ["commodity", "options"] or r.get("product") in ("AU", "AG")) and not r.get(
+        "relation"
+    ):
         for problem in packet.get("limits", []):
             if re.fullmatch(
                 r"(TUSHARE|METALS|SHFE_OPTIONS):(?:IO_FAILURE|DatabaseError|OSError|PermissionError)", problem
@@ -248,6 +250,10 @@ def prepare(
         from .gold_macro import publish
 
         publish(data, r["symbol"], day, cut, add)
+    if r.get("product") == "AG" and not r.get("relation"):
+        from .silver_factors import publish as publish_silver
+
+        publish_silver(data, r["symbol"], day, cut, add)
     legs = data.get("legs") or {r["symbol"]: {"observations": data}}
     anchors = set()
     for leg, part in legs.items():
@@ -293,6 +299,10 @@ def prepare(
                 if "rv_term" in val:
                     found += [x for x in refs if x["field"] == "contract_rv"]
             values = _values(field, val)
+            if field == "weekly_stock" and r.get("product") == "AG":
+                if val.get("unit") != "千克" or not number(val.get("stock")):
+                    continue
+                values.update(stock=val["stock"])
             if field == "contract_rv":
                 if val.get("contract") != leg or period != day or val.get("annualization") != 252:
                     raise ValueError("wrong RV contract or day")

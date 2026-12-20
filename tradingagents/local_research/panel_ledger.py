@@ -52,7 +52,8 @@ def ledger(days, quotes, expiry, term, cutoff, contract, basis):
         and cp == "C"
         and (day, k, "P") in groups
         and (
-            not contract.startswith("AU") or all(positive(groups[day, k, side]["vol"]) for side in ("C", "P"))
+            not contract.startswith(("AU", "AG"))
+            or all(positive(groups[day, k, side]["vol"]) for side in ("C", "P"))
         )
     ]
     require(strikes)
@@ -87,7 +88,7 @@ def ledger(days, quotes, expiry, term, cutoff, contract, basis):
         futures -= multiplier * change * f
         path[f"day_{i}"] = day
         path[f"hedge_{i}"] = position
-        if contract.startswith("AU"):
+        if contract.startswith(("AU", "AG")):
             path[f"future_{i}"] = f
             path[f"premium_{i}"] = premium
         if i:

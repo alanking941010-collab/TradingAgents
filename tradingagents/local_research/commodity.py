@@ -132,7 +132,6 @@ def futures_details(db, r, save, data, limits):
     if ambiguous:
         limits.append("AMBIGUOUS_FUTURES_CURVE")
     if curve:
-        first = curve[0]
         spreads = [
             {"near": a["ts_code"], "far": b["ts_code"], "near_minus_far": a["close"] - b["close"]}
             for a, b in zip(curve, curve[1:])
@@ -386,7 +385,7 @@ def precious_spot(db, r, save):
         db,
         r,
         "v_cst_raw_sge_daily",
-        "trade_date,ts_code,close",
+        "trade_date,ts_code,close,vol,amount,price_avg" if p == "AG" else "trade_date,ts_code,close",
         "ts_code=? AND trade_date=?",
         (code, r["trade_date"]),
         "known_at DESC",
@@ -396,6 +395,14 @@ def precious_spot(db, r, save):
     result = exact(sample, ("close",))
     if result and positive(result["close"]):
         # Tushare stores this Ag(T+D) feed in CNY/g; convert to the SHFE quote unit.
+        if p == "AG":
+            # SGE Ag(T+D) volume uses kg. Reject changes in provider scale rather than emit a 1000x basis.
+            if (
+                not all(positive(result[k]) for k in ("vol", "amount", "price_avg"))
+                or abs(result["amount"] / result["vol"] - 1000 * result["price_avg"]) > 1.01
+            ):
+                save("spot", None)
+                return
         value = result["close"] * (1000 if p == "AG" else 1)
         save(
             "spot",

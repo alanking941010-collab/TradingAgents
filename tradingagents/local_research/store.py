@@ -422,10 +422,15 @@ def research(
 
         if not collect("METALS", assess_available):
             assess(req, save, data, limits, None, bars)
-        if req["product"] == "AU" and "warrants" not in data:
-            from .metal_specs import gold_receipts
+        if req["product"] == "AG" and req.get("contract"):
+            from .silver_factors import background, paired
 
-            receipt = collect("TUSHARE", lambda db, r, add: gold_receipts(db, r))
+            collect("METALS", lambda db, r, add: background(db, r, add, limits))
+            save("silver_fit", collect("TUSHARE", lambda db, r, add: paired(db, r)))
+        if req["product"] in ("AU", "AG") and "warrants" not in data:
+            from .metal_specs import precious_receipts
+
+            receipt = collect("TUSHARE", lambda db, r, add: precious_receipts(db, r))
             if receipt:
                 save("warrants", receipt)
                 coverage = data.get("physical_coverage")

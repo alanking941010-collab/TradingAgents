@@ -187,6 +187,14 @@ def prompt(packet, role, turns):
     fields = {c["field"] for c in visible.values()}
     joint = {"commodity", "options"} <= set(packet["scope"]["modules"])
     duties = {}
+    silver = routed(packet) and packet["scope"]["symbols"][0].startswith("AG")
+    if silver:
+        system += (
+            "研究指定沪银月，仅称该合约，禁止主力、主连。人民币元/千克，每手十五千克。spot 为上金所递延代理，并非即期，basis 是递延减该月期货收盘。"
+            "仓单千克，不能代替周库存；仓单变化只比较一日。silver_lbma 为美元每盎司，silver_slv 为基金持银吨数，单点不判断流向。"
+            "silver_fit 是同交割月相邻收盘对数收益回归，au、cu、both 为沪金单因子、沪铜单因子及联合解释度，小数；early、late 分半，trim 剔除最大绝对银收益。"
+            "silver_pmi 为中国制造业月度景气。没有直接工业用银量；不能把铜价联动或回归解释成实体需求和因果。"
+        )
     gold = routed(packet) and packet["scope"]["symbols"][0].startswith("AU")
     if gold:
         system += (
@@ -199,7 +207,7 @@ def prompt(packet, role, turns):
         )
     if joint:
         system += "固定交割月；前20席多减空是手，非客户持仓。无同步盘口不得声称可成交。"
-        if not gold:
+        if not gold and not silver:
             system += "仓单及周库存分日期、单位吨。"
         if "warrants" in fields:
             system += "warrants.volume是期末仓单余额，change是净变化，均不能推出注销量。周库存和仓单按各自period陈述。"
@@ -229,7 +237,7 @@ def prompt(packet, role, turns):
     if "etf" in packet["scope"]["modules"]:
         info["verified_premium"] = premium_fact(packet)
         system += "price_vs_nav 的 above 表示溢价，买方付出额外成本；below 是折价。不要为角色立场颠倒价差。"
-    if joint or gold:
+    if joint or gold or silver:
         from .volatility_review import verified
 
         facts = verified(packet)
@@ -303,6 +311,40 @@ def prompt(packet, role, turns):
                 info["priority_refs"] = list(dict.fromkeys(required + candidates))[:6]
                 system += "优先核实并引用 priority_refs 中与判断直接相关的记录。"
 
+    if silver:
+        # The general prompt encourages copying too many upstream numbers. Keep the
+        # packet unchanged and ask for a judgment on this role's evidence only.
+        system = system.replace(
+            "理由约80字，反证约35字", "理由在指定观察后只加一句不超过二十五字的解释，反证一句不超过三十字"
+        )
+        info["focus"] = {
+            "Market Analyst": "只评价递延合约能否代表即期市场，不描述量能或升贴水。",
+            "Bull Researcher": "解释贵金属证据对多方的价值和局限。",
+            "Bear Researcher": "指出把铜价当终端需求证据的不足。",
+            "Trader": "讨论复核条件，不输出任何订单或标的代码。",
+            "Aggressive Analyst": "关注放弃跟踪的代价，不推断后续涨跌。",
+            "Neutral Analyst": "仅评价证据是否充分，切勿复述具体的波动率比较。",
+            "Conservative Analyst": "说明风险限制，不定位跳空时段。",
+        }.get(role, ROLES[role])
+        if not joint:
+            info.pop("verified_volatility", None)
+        if duties:
+            info["priority_refs"] = list(dict.fromkeys(ref for d in duties.values() for ref in d["refs"]))
+        system += (
+            "完整逐字复制各条observation至reason并用句号隔开，supports包含全部指定refs；编号只写数组。"
+            "不要转述上游观点。不要写高于、低于、升贴水、相对强弱、量能、资金流，不评价别的分析师能看到什么。"
+            "只给本职判断与反证；严禁添加数值、代码和行情事实。定性说明单句且不超过二十五字，反证从若开始。"
+            "禁止提及席位、开盘、夏普、递延变动与仓库库存。收盘只有单个时点的递延差，不说明同向或反向。"
+            "每条指定观察原样只写一次。禁止另加半数、几成等中文数量。不要将跨式买方称作买权，禁止声称单腿盈亏。"
+            "除此之外仅写一条简短定性推论和可观察的反证；两处均勿写数字、代码、方向比较、主力或价差高低。无一手新闻或社交证据则相应角色弃权。"
+            "勿从仓单推导总库存，不凭单日断言资金流、成交变化或下游需求。反证写若取得独立实物数据等条件。"
+            "严格要求：先照录每条指定观察，其他正文和反证只写短中文句子。不要写日期、编号、合约代码、窗口长度、英文字段名、数字或百分号。"
+            "仅解释证据对本角色判断的影响，禁止补充任何数值，不得将回归方向说反，因变量是白银。"
+        )
+        if role in ("News Analyst", "Social Analyst"):
+            system += "仅在指定观察后补缺少直接证据故弃权，用公开新闻或社交样本作反证。不要重复行情或合约名。"
+        if joint:
+            system += "标记不是成交；交易员只引该合约两本账，保守风控请明确说明日内对冲难以覆盖隔夜跳空。"
     if gold:
         if not joint:
             info.pop("verified_volatility", None)

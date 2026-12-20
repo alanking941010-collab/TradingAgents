@@ -10,6 +10,10 @@ FUND = "Fundamentals Analyst"
 RISK = "Conservative Analyst"
 HINTS = {
     **{
+        "silver_" + k: "只照录指定白银事实，勿添加数值。"
+        for k in ("fit", "proxy", "receipt", "world", "industrial", "pmi", "basis", "marks", "iv")
+    },
+    **{
         k: "仅引用本角色指定的黄金卡，逐字照录观察句。"
         for k in ("macro", "rates", "flows", "world", "risk", "marks", "iv", "receipt")
     },
@@ -130,7 +134,7 @@ def _hf(rows, anchor, day):
 def facts(scope, cards):
     sym = scope["symbols"][0]
     day = scope["day"]
-    if not re.fullmatch(r"(?:AU|CU)\d{4}\.SHF", sym):
+    if not re.fullmatch(r"(?:AU|CU|AG)\d{4}\.SHF", sym):
         return {}
     available = [
         (k, c)
@@ -389,9 +393,176 @@ def _check_gold(op, scope, cards, role):
                     _bad("gold pnl sign")
 
 
+def _silver_duties(scope, cards, role):
+    anchor = scope["symbols"][0]
+    fields = {}
+    for k, c in cards.items():
+        key = c["field"]
+        if key not in {
+            "silver_fit",
+            "silver_pmi",
+            "silver_slv",
+            "silver_lbma",
+            "warrants",
+            "month_iv",
+            "straddle_close",
+            "straddle_settle",
+            "basis",
+        }:
+            continue
+        if c["scope"] != anchor or c["use"] != "observation":
+            continue
+        d = c["period"].replace("-", "")
+        if (
+            key in fields
+            or not c.get("known_at")
+            or c["known_at"] > scope["as_of"]
+            or d > scope["day"]
+            or (key not in ("silver_pmi", "silver_slv", "silver_lbma") and d != scope["day"])
+        ):
+            _bad("silver observation")
+        fields[key] = (k, c["values"])
+    duties = {}
+
+    def use(label, keys, text):
+        if all(k in fields for k in keys):
+            duties["silver_" + label] = dict(refs=[fields[k][0] for k in keys], observation=text)
+
+    fit = fields.get("silver_fit", (None, None))[1]
+    if fit:
+        if (
+            not all(_finite(fit.get(k)) for k in ("n", "au", "cu", "both", "first", "last"))
+            or type(fit["n"]) is not int
+            or not 30 <= fit["n"] <= 60
+            or not fit["first"] < fit["last"] == int(scope["day"])
+            or not 0 <= min(fit["au"], fit["cu"]) <= max(fit["au"], fit["cu"]) <= fit["both"] + 1e-10
+            or not 0 <= fit["both"] <= 1
+        ):
+            _bad("silver fit")
+        if role == "Research Manager":
+            use(
+                "fit",
+                ["silver_fit"],
+                f"同月{fit['n']}组，沪金单因子解释度{_pct(fit['au'])}%，加入沪铜后为{_pct(fit['both'])}%",
+            )
+        if role == "Portfolio Manager":
+            use("proxy", ["silver_fit"], "金铜联动不能证明工业用银需求变化")
+    joint = "options" in scope["modules"]
+    if role == "Trader" and not joint:
+        use("basis", ["basis"], "递延价差不能直接视为即期基差")
+    if role == "Aggressive Analyst":
+        use("proxy", ["silver_fit"], "价格联动不等于预测能力")
+    if role == "Conservative Analyst" and not joint:
+        use("proxy", ["silver_fit"], "共同风险暴露也可能造成价格联动")
+    if role == "Neutral Analyst":
+        if joint:
+            use("iv", ["month_iv"], "历史波动对照不能判断隐波是否错价")
+        else:
+            use("proxy", ["silver_fit"], "两种单因子解释度不能相加")
+    if role == "Social Analyst":
+        use("world", ["silver_slv"], "基金持银存量不是社交情绪证据")
+    if role == "News Analyst":
+        use("pmi", ["silver_pmi"], "月度制造业景气不能替代当日新闻")
+    if role == FUND:
+        if "warrants" in fields:
+            w = fields["warrants"][1]
+            if not _finite(w.get("volume")) or w["volume"] < 0:
+                _bad("silver warrants")
+            use("receipt", ["warrants"], f"白银仓单余额{w['volume']:.0f}千克，不等于周库存")
+        use("pmi", ["silver_pmi"], "制造业景气只作工业背景")
+    if role == "Bull Researcher":
+        use("world", ["silver_slv", "silver_lbma"], "伦敦定盘与白银基金持仓只作贵金属背景")
+    if role == "Bear Researcher":
+        use("industrial", ["silver_pmi", "silver_fit"], "沪铜与制造业指标均不是直接用银量")
+    if role == MARKET and "basis" in fields:
+        gap = fields["basis"][1]["legs.anchor.spot_minus_futures"]
+        use(
+            "basis",
+            ["basis"],
+            "递延价" + ("高于" if gap > 0 else "低于" if gap < 0 else "等于") + "期货收盘价",
+        )
+    if role == "Trader" and {"straddle_close", "straddle_settle"} <= fields.keys():
+
+        def outcome(b):
+            book = fields["straddle_" + b][1]
+            if book.get("kg_per_lot") != 15 or not _finite(book.get("buyer_net")):
+                _bad("silver lot")
+            return "盈利" if book["buyer_net"] > 0 else "亏损" if book["buyer_net"] < 0 else "持平"
+
+        use(
+            "marks",
+            ["straddle_close", "straddle_settle"],
+            f"该合约跨式买方收盘{outcome('close')}、结算{outcome('settle')}",
+        )
+    if role == "Portfolio Manager" and "month_iv" in fields:
+        h = facts(scope, cards).get("hf_rv")
+        ref, v = fields["month_iv"]
+        if h and all(_finite(v.get(k)) for k in ("atm_iv", "rv_term")):
+
+            def compare(base):
+                return "高于" if v["atm_iv"] > base else "低于" if v["atm_iv"] < base else "等于"
+
+            duties["silver_iv"] = dict(
+                refs=[ref, h["ref"]],
+                observation=f"收盘隐波{compare(v['rv_term'])}同窗日频收盘波动，{compare(cards[h['ref']]['values']['value'])}同窗分钟总波动",
+            )
+    return duties
+
+
+def _check_silver(op, scope, cards, role):
+    text = _norm(op["reason"])
+    for key, duty in assignment(scope, cards, role).items():
+        if not key.startswith("silver_") and key != "hf_rv":
+            continue
+        sentence = _norm(duty["observation"])
+        if text.count(sentence) != 1 or not set(duty["refs"]) <= set(op["supports"]):
+            _bad("silver required observation")
+        if re.search(r"(?:不|未|并非|否认|并不是)" + re.escape(sentence), text):
+            _bad("silver reversed observation")
+        text = text.replace(sentence, "", 1)
+    for block in (text, _norm(op["falsifier"])):
+        if re.search(
+            r"银价对(?:金|铜|沪金|沪铜)解释|(?:成交量?|持仓量?|量能|量仓).{0,5}(?:放大|平稳|萎缩|回落|缩小|稳定|增加|下降|上升|走高|走低)",
+            block,
+        ) and not _COND.search(block):
+            _bad("silver unsupported trend")
+        if re.search(r"半数|一半|过半|百分之|[一二三四五六七八九十]成|买权|卖权|看涨期权|看跌期权", block):
+            _bad("silver unsupported magnitude or leg")
+        if re.search(r"夏普|SHARPE|席位|开盘价|递延.{0,10}(?:同向|反向)|仓单.{0,6}仓库库存|所内价差", block):
+            _bad("silver unsupported metric")
+        if re.search(r"ICSG|主力|主连|元/克|元/吨|仓单.{0,12}吨|黄金仓单|GLD|\d|精炼铜|高估|低估错价", block):
+            _bad("silver unit or unverified number")
+        if re.search(
+            r"贴水|升水|(?:沪铜|铜价|铜)(?:解释度|联动)(?:更强|更高)|(?:日间撮合之外|盘外发生)|量能配合|窗口涨幅",
+            block,
+        ):
+            _bad("silver extra claim")
+        if any(c["field"] == "month_iv" and c["scope"] == scope["symbols"][0] for c in cards.values()):
+            if re.search(r"(?:缺少|缺乏|没有|未见)(?:同月)?(?:隐含波动率|隐波|IV)(?!序列|历史|路径)", block):
+                _bad("silver visible volatility")
+        for clause in re.split(r"[。;,!?]|但是|但|然而|却", block):
+            if re.search(
+                r"(?:不(?:能|是|代表|意味着|等于|证明|说明|表明|可|构成|足以|一定)|并非|无法|未必|没有证据|缺乏|难以|未证实)",
+                clause,
+            ):
+                continue
+            if re.search(
+                r"(?:回归|联动|拟合|铜价|沪铜|仓单|残差|景气|PMI|金价|基金持仓).{0,16}(?:反映|意味|确认|证明|代表|就是|主导|说明|对应|表明|等于|源于|带动|导致|=).{0,9}(?:工业|用银|需求|光伏|短缺|库存|避险|因果)|可成交|可套利|可执行|保证盈利",
+                clause,
+            ):
+                _bad("silver inference")
+            if not _COND.search(clause) and re.search(
+                r"(?:需求|用银量|持银量|周库存|资金|实物消费|基金持仓)(?:已|持续|明显|大幅|正在|出现)*(?:增长|增加|上升|扩大|走弱|下滑|减少|下降|收缩|流入|流出|旺盛|回暖|走强|改善)|(?:分钟|日频|隐波|IV|递延价|期货价).{0,12}(?:高于|低于|等于)|(?:递延|现货)(?:价|价格)?(?:升水|贴水)",
+                clause,
+            ):
+                _bad("silver unsupported comparison")
+
+
 def assignment(scope, cards, role):
     f = facts(scope, cards)
     a = _gold_duties(scope, cards, role) if scope["symbols"][0].startswith("AU") else {}
+    if scope["symbols"][0].startswith("AG"):
+        a = _silver_duties(scope, cards, role)
     if role == MARKET and "curve" in f:
         c = f["curve"]
         a["curve"] = {"refs": c["refs"], "observation": "收盘曲线为" + c["shape"]}
@@ -424,14 +595,14 @@ def _kind(word):
 
 def _implied(sentence):
     pair = re.search(
-        r"((?:CU|AU)\d{4}|近月|远月)(?:期货|合约)?(?:收盘价?|价格)?(升过|高于|超过|升破|大于|低于|小于|跌破|跌至|下穿|>|<)(?:锚点)?((?:CU|AU)\d{4}|近月|远月)",
+        r"((?:CU|AU|AG)\d{4}|近月|远月)(?:期货|合约)?(?:收盘价?|价格)?(升过|高于|超过|升破|大于|低于|小于|跌破|跌至|下穿|>|<)(?:锚点)?((?:CU|AU|AG)\d{4}|近月|远月)",
         sentence,
     )
     if not pair:
         return None
-    if pair[1] == pair[3] or pair[1].startswith(("CU", "AU")) != pair[3].startswith(("CU", "AU")):
+    if pair[1] == pair[3] or pair[1].startswith(("CU", "AU", "AG")) != pair[3].startswith(("CU", "AU", "AG")):
         return None
-    near = pair[1] == "近月" if not pair[1].startswith(("CU", "AU")) else pair[1] < pair[3]
+    near = pair[1] == "近月" if not pair[1].startswith(("CU", "AU", "AG")) else pair[1] < pair[3]
     higher = pair[2] in ("升过", "高于", "超过", "升破", "大于", ">")
     return "Backwardation" if higher == near else "Contango"
 
@@ -532,7 +703,7 @@ def _cross_month_claims(text, cards, refs):
         ):
             _bad("hf support")
         claim = re.search(
-            r"((?:CU|AU)\d{4}(?:[/、](?:CU|AU)?\d{4})+)(?:的)?收盘(?:与|和|及|、)结算(?:口径)?IV均(高|低)于(?:同窗|历史)*RV",
+            r"((?:CU|AU|AG)\d{4}(?:[/、](?:CU|AU|AG)?\d{4})+)(?:的)?收盘(?:与|和|及|、)结算(?:口径)?IV均(高|低)于(?:同窗|历史)*RV",
             part,
         )
         if not claim:
@@ -600,7 +771,7 @@ def _boundaries(text, curve):
                     continue
                 if re.match(r"[^,;。]{0,9}(?:失效|推翻|不成立|证伪)", sentence[hit.end() :]):
                     continue
-                legs = set(re.findall(r"(?:CU|AU)\d{4}", before))
+                legs = set(re.findall(r"(?:CU|AU|AG)\d{4}", before))
                 if not (len(legs) >= 2 or re.search("近月.*远月|月差", before)):
                     continue
                 if re.search("全部相邻|所有相邻|各相邻", before):
@@ -659,6 +830,8 @@ def _check_dates_and_sides(text, cards):
 def validate_quality(op, scope, cards, role):
     if scope["symbols"][0].startswith("AU"):
         _check_gold(op, scope, cards, role)
+    if scope["symbols"][0].startswith("AG"):
+        _check_silver(op, scope, cards, role)
     f = facts(scope, cards)
     refs = set(op["supports"])
     reason = _norm(op["reason"])

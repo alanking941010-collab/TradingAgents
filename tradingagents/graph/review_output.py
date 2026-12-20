@@ -170,6 +170,8 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                 + (
                     "。黄金：除逐字复制的观察句外，不写数字，只称该合约，严禁主力、主连字样，严禁声称成交或持仓平稳或高低，避免价格比较。另写简短定性解释和可观察的证伪条件，不写成交主张和卖方符号。"
                     if packet["scope"]["symbols"][0].startswith("AU")
+                    else "。沪银：只输出本职意见。指定观察句后仅补一句不超过二十字的研究局限，勿复述行情，不写数字、代码、单位、价差或高低方向。反证只写若取得哪种新证据会重估。"
+                    if packet["scope"]["symbols"][0].startswith("AG")
                     else ""
                 )
                 + (

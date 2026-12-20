@@ -181,10 +181,15 @@ def section(p, private):
         if p.get("product") == "AU":
             check(not spot or spot["unit"] == "CNY/g")
             check(not w or w["unit"] == "千克")
-        unit = spot.get("unit", "CNY/g" if p.get("product") == "AU" else "")
+        silver = p.get("product") == "AG"
+        if silver:
+            check(not spot or spot["unit"] == "CNY/kg")
+            check(not w or w["unit"] == "千克")
+            check(not stock or stock["unit"] == "千克")
+        unit = spot.get("unit", "CNY/g" if p.get("product") == "AU" else "CNY/kg" if silver else "")
         unit = {"CNY/t": "元 / 吨", "CNY/kg": "元 / 千克", "CNY/g": "元 / 克"}.get(unit, unit)
         add("期货收盘", fmt(f["close"], 2), f["ts_code"] + "  " + unit)
-        add("现货报价", fmt(spot.get("value"), 2), unit or "缺少同日现货")
+        add("上金所递延代理" if silver else "现货报价", fmt(spot.get("value"), 2), unit or "缺少同日现货")
         headline = "缺少可核对的同日价差。"
         if spot:
             basis = source("basis", True)
@@ -194,9 +199,13 @@ def section(p, private):
                 leg.get("contract") == f["ts_code"]
                 and math.isclose(gap, leg["spot_minus_futures"], abs_tol=1e-7)
             )
-            add("基差", fmt(gap, 2), "现货减期货，" + unit)
+            add(
+                "递延价差" if silver else "基差",
+                fmt(gap, 2),
+                ("递延减期货，" if silver else "现货减期货，") + unit,
+            )
             headline = (
-                "现货较 "
+                ("递延价较 " if silver else "现货较 ")
                 + f["ts_code"]
                 + (" 高 " if gap >= 0 else " 低 ")
                 + fmt(abs(gap), 2)
@@ -223,6 +232,13 @@ def section(p, private):
             note = FIT_NOTE
             rows.extend(observations(source, FACTORS))
             rows.extend(fit_rows(source("gold_fit")))
+        if silver:
+            title = "沪银与工业、贵金属代理"
+            note = "递延合约不是即期现货。仓单不是周库存。固定月同日联动不等于实物需求。"
+            fit = source("silver_fit").get("values")
+            if fit:
+                add("同月共同收益", str(fit["n"]) + " 组", "沪金、沪铜单独与联合解释度")
+                add("联合解释度", f"{fit['both']:.2%}", f"沪金 {fit['au']:.2%} / 沪铜 {fit['cu']:.2%}")
     elif mods == ["commodity", "options"]:
         title = "平值隐含波动率"
         label = "期权"
@@ -462,7 +478,7 @@ def generate(
     if any(x is not None for x in review_args) or any(i.startswith("review:") for i in items):
         check(
             len(items) == 1
-            and re.fullmatch(r"review:(?:CU|AU)[0-9]{2}(?:0[1-9]|1[0-2])", items[0])
+            and re.fullmatch(r"review:(?:CU|AU|AG)[0-9]{2}(?:0[1-9]|1[0-2])", items[0])
             and all(review_args)
             and account is None
             and iv_archive is None
@@ -495,7 +511,7 @@ def generate(
                 opts = dict(iv_mode="review", iv_basis="both", iv_archive=iv_archive)
             if kind == "commodity":
                 check(
-                    re.fullmatch(r"CU|AU(?:[0-9]{2}(?:0[1-9]|1[0-2]))?", code.upper()),
+                    re.fullmatch(r"CU|(?:AU|AG)(?:[0-9]{2}(?:0[1-9]|1[0-2]))?", code.upper()),
                     "unsupported physical report",
                 )
             p = research(

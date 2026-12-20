@@ -20,6 +20,7 @@ class MetalSpec:
 # Per-side CNY examples for reproducing the marked paths, not execution fees.
 PROFILES = {
     "CU": MetalSpec("铜", "吨", "tonnes_per_lot", 5, 15, 75),
+    "AG": MetalSpec("白银", "千克", "kg_per_lot", 15, 15, 75),
     "AU": MetalSpec("黄金", "千克", "grams_per_lot", 1000, 15, 75),
 }
 
@@ -31,7 +32,7 @@ def profile(symbol):
     return PROFILES[m[1]]
 
 
-def gold_receipts(db, request):
+def precious_receipts(db, request):
     """Require two complete sets and the CST timestamp of every deduplicated warehouse."""
     day = request["trade_date"]
     days = [
@@ -41,18 +42,18 @@ def gold_receipts(db, request):
             (day,),
         )
     ]
-    if len(days) != 2 or days[0] != day or request["product"] != "AU":
+    if len(days) != 2 or days[0] != day or request["product"] not in ("AU", "AG"):
         return None
-    spec = PROFILES["AU"]
+    spec = PROFILES[request["product"]]
     records = db.execute(
         """select d.trade_date,d.warehouse,d.vol,d.vol_chg,v._ingested_at_cst
         from v_fut_wsr_dedup d left join v_cst_raw_fut_wsr v
         on v.exchange=d.exchange and v.symbol=d.symbol and v.trade_date=d.trade_date
         and v.warehouse=d.warehouse and v.fut_name=d.fut_name and v.unit=d.unit
         and v.vol=d.vol and v.vol_chg=d.vol_chg and v._ingested_at=d._ingested_at
-        where d.exchange='SHFE' and d.symbol='AU' and d.fut_name=? and d.unit=?
+        where d.exchange='SHFE' and d.symbol=? and d.fut_name=? and d.unit=?
         and d.trade_date in (?,?) limit 1001""",
-        (spec.name, spec.receipt_unit, *days),
+        (request["product"], spec.name, spec.receipt_unit, *days),
     ).fetchall()
     groups = {k: {} for k in days}
     stamps = []
@@ -85,3 +86,8 @@ def gold_receipts(db, request):
         change=sum(v[1] for v in cur.values()),
         basis="SHFE registered warrants, not weekly stock",
     )
+
+
+def gold_receipts(db, request):
+    # Preserve the strict gold-only API for existing callers.
+    return precious_receipts(db, request) if request["product"] == "AU" else None
