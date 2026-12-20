@@ -112,5 +112,6 @@ def test_gold_ledger_uses_grams_and_separate_marks(basis):
     with pytest.raises(ValueError):
         calculate()
     assert profile("AG2701").multiplier == 15
+    assert profile("AL2701").multiplier == 5
     with pytest.raises(ValueError):
-        profile("AL2701")
+        profile("ZN2701")

@@ -28,7 +28,8 @@ GOLD_FOCUS = {
     "Neutral Analyst": GOLD_RATES | GOLD_FLOWS,
 }
 SILVER = {"silver_fit", "silver_lbma", "silver_slv", "silver_pmi"}
-KNOWN = SILVER | MARKET | PHYSICAL | VOL | BOOKS | {"hf_rv"} | GOLD
+ALUMINUM = {"al_inputs", "al_social", "al_export", "al_pmi", "al_premium", "al_output"}
+KNOWN = ALUMINUM | SILVER | MARKET | PHYSICAL | VOL | BOOKS | {"hf_rv"} | GOLD
 ARGUMENT = MARKET | {"basis", "warrants", "supply_demand", "weekly_stock"} | VOL
 FOCUS = {
     "Market Analyst": MARKET | {"basis", "warrants"},
@@ -51,7 +52,7 @@ def routed(packet):
     if (
         len(scope["symbols"]) == 1
         and not scope.get("relation")
-        and re.fullmatch(r"(?:AU|AG)\d{4}\.SHF", scope["symbols"][0])
+        and re.fullmatch(r"(?:AU|AG|AL)\d{4}\.SHF", scope["symbols"][0])
         and scope["modules"] in (["commodity"], ["commodity", "options"])
     ):
         return True
@@ -83,6 +84,20 @@ def role_cards(packet, role):
                 "Conservative Analyst": {"silver_fit"},
                 "Neutral Analyst": {"silver_fit", "silver_pmi"},
             }.get(role, SILVER)
+        )
+    if anchor.startswith("AL"):
+        focus = (
+            focus
+            | {"future"}
+            | {
+                "Market Analyst": {"al_premium"},
+                "Social Analyst": {"al_social"},
+                "News Analyst": {"al_pmi"},
+                "Trader": {"al_inputs"},
+                "Conservative Analyst": {"al_inputs", "al_social"},
+                "Neutral Analyst": {"al_inputs", "al_export", "al_pmi"},
+                "Aggressive Analyst": {"al_social", "al_export"},
+            }.get(role, ALUMINUM)
         )
     # Always retain the matched RV when an IV is shown, and keep the two marks together.
     terms = {
@@ -186,7 +201,7 @@ def _mark_claims(text, anchor, cards):
         )
         if not match or re.search(r"并非|不比|未见|不一定|未必", sentence[: match.start()]):
             continue
-        symbols = re.findall(r"(?:CU|AU|AG)\d{4}", sentence[: match.start()])
+        symbols = re.findall(r"(?:CU|AU|AG|AL)\d{4}", sentence[: match.start()])
         symbol = symbols[-1] + ".SHF" if symbols else anchor
         costs = _mark_costs(cards).get(symbol)
         if not costs:
@@ -221,7 +236,7 @@ def _check_physical_and_marks(text, anchor, cards):
             if re.search("若|如果|未来|一旦|假设|并非|尚未|未必|不代表", clause):
                 continue
             spot = re.search(
-                r"现货(?:较|对|相对)?(?:沪铜|沪金|(?:CU|AU|AG)\d{4}(?:\.SHF)?|近月|期货)?(?:为|呈|处于)?(升水|贴水)",
+                r"现货(?:较|对|相对)?(?:沪铜|沪金|沪铝|(?:CU|AU|AG|AL)\d{4}(?:\.SHF)?|近月|期货)?(?:为|呈|处于)?(升水|贴水)",
                 clause,
             )
             if spot and basis is not None and _sign(basis) != (1 if spot[1] == "升水" else -1):
@@ -237,7 +252,7 @@ def _check_physical_and_marks(text, anchor, cards):
             continue
         if claim[0].endswith("而变") and not re.search("符号|正负", claim[0]):
             continue
-        symbols = re.findall(r"(?:CU|AU|AG)\d{4}", sentence)
+        symbols = re.findall(r"(?:CU|AU|AG|AL)\d{4}", sentence)
         symbol = symbols[-1] + ".SHF" if symbols else anchor
         signs = pairs.get(symbol)
         sides = (
@@ -258,7 +273,7 @@ def require_visible(opinion, packet, role):
     if not set(opinion["supports"]) <= set(cards):
         raise ValueError("citation outside role view")
     anchor = packet["scope"]["symbols"][0]
-    if anchor.startswith(("CU", "AU", "AG")):
+    if anchor.startswith(("CU", "AU", "AG", "AL")):
         validate_quality(opinion, packet["scope"], cards, role)
         for key in ("reason", "falsifier"):
             _check_physical_and_marks(opinion[key], anchor, cards)

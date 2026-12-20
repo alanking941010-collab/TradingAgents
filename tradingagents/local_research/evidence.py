@@ -170,7 +170,7 @@ def prepare(
     if native is not None:
         return native
     packet = research(question, as_of, **args)
-    if (r["modules"] == ["commodity", "options"] or r.get("product") in ("AU", "AG")) and not r.get(
+    if (r["modules"] == ["commodity", "options"] or r.get("product") in ("AU", "AG", "AL")) and not r.get(
         "relation"
     ):
         for problem in packet.get("limits", []):
@@ -254,6 +254,10 @@ def prepare(
         from .silver_factors import publish as publish_silver
 
         publish_silver(data, r["symbol"], day, cut, add)
+    if r.get("product") == "AL" and r.get("contract") and not r.get("relation"):
+        from .aluminum_chain import publish as publish_aluminum
+
+        publish_aluminum(data, r["symbol"], day, cut, add)
     legs = data.get("legs") or {r["symbol"]: {"observations": data}}
     anchors = set()
     for leg, part in legs.items():
@@ -299,6 +303,15 @@ def prepare(
                 if "rv_term" in val:
                     found += [x for x in refs if x["field"] == "contract_rv"]
             values = _values(field, val)
+            if r.get("product") == "AL" and field in ("weekly_stock", "warrants"):
+                if val.get("unit") != "吨":
+                    raise ValueError("aluminum inventory unit")
+                if field == "weekly_stock" and number(val.get("stock")):
+                    values["stock"] = val["stock"]
+                    if val.get("previous_report_date"):
+                        values["prior_day"] = int(val["previous_report_date"].replace("-", ""))
+                    if "WEEKLY_STOCK_CHANGE_MISMATCH" in limits:
+                        values.pop("computed_change", None)
             if field == "weekly_stock" and r.get("product") == "AG":
                 if val.get("unit") != "千克" or not number(val.get("stock")):
                     continue

@@ -168,6 +168,16 @@ def route(question, as_of, *, symbol=None, trade_date=None, intent="auto", task=
         if word in left:
             aliases.append(ALIASES[word])
             left = left.replace(word, "")
+    # Only an undated Chinese input in an explicitly dated AL cost question is ancillary.
+    # Explicit AO codes, directed comparisons and basket requests retain their old routing.
+    if (
+        len(hits) == 1
+        and re.fullmatch(r"AL\d{4}\.SHF", hits[0])
+        and "氧化铝" in z
+        and re.search("冶炼|电力成本|电价|吨铝成本", z)
+        and not re.search("对冲|相关|比较|跨品种|价差|篮子|联动|风险", z)
+    ):
+        aliases = [x for x in aliases if x != "AO"]
     for x in aliases:
         if not any(k.startswith(x) for k in hits):
             hits.append(x)

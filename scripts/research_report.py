@@ -14,7 +14,7 @@ def main():
         "--item",
         action="append",
         required=True,
-        help="equity:CODE, etf:CODE, commodity:CU/AU/AUyymm/AG/AGyymm, review:CUyymm/AUyymm/AGyymm, iv:MONTH or portfolio alone",
+        help="equity:CODE, etf:CODE, commodity:CU/AU/AUyymm/AG/AGyymm/ALyymm, review:CUyymm/AUyymm/AGyymm/ALyymm, iv:MONTH or portfolio alone",
     )
     p.add_argument("--trade-date", required=True)
     p.add_argument("--as-of", required=True)
@@ -29,7 +29,7 @@ def main():
     p.add_argument(
         "--review-root",
         type=Path,
-        help="Public review archive (review:CUyymm, review:AUyymm or review:AGyymm)",
+        help="Public review archive (review:CUyymm, review:AUyymm review:AGyymm or review:ALyymm)",
     )
     p.add_argument("--review-ref", help="Exact decision SHA-256")
     p.add_argument("--review-task")

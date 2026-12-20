@@ -427,10 +427,17 @@ def research(
 
             collect("METALS", lambda db, r, add: background(db, r, add, limits))
             save("silver_fit", collect("TUSHARE", lambda db, r, add: paired(db, r)))
-        if req["product"] in ("AU", "AG") and "warrants" not in data:
-            from .metal_specs import precious_receipts
+        if req["product"] == "AL" and req.get("contract"):
+            from .aluminum_chain import paired as aluminum_pair
+            from .aluminum_chain import series as aluminum_series
 
-            receipt = collect("TUSHARE", lambda db, r, add: precious_receipts(db, r))
+            limits.extend(["NO_VERIFIED_PLANT_TARIFF_OR_FULL_MARGIN", "NO_DIRECT_DOMESTIC_END_USE"])
+            save("al_inputs", collect("TUSHARE", lambda db, r, add: aluminum_pair(db, r, data.get("future"))))
+            collect("METALS", lambda db, r, add: aluminum_series(db, r, add, limits))
+        if req["product"] in ("AU", "AG", "AL") and "warrants" not in data:
+            from .metal_specs import dated_receipts
+
+            receipt = collect("TUSHARE", lambda db, r, add: dated_receipts(db, r))
             if receipt:
                 save("warrants", receipt)
                 coverage = data.get("physical_coverage")

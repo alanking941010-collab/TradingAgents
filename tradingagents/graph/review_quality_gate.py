@@ -10,6 +10,10 @@ FUND = "Fundamentals Analyst"
 RISK = "Conservative Analyst"
 HINTS = {
     **{
+        "al_" + k: "逐字复制该观察一次，勿添加数值。"
+        for k in ("spread", "social", "demand", "stock", "output", "cost", "marks", "iv")
+    },
+    **{
         "silver_" + k: "只照录指定白银事实，勿添加数值。"
         for k in ("fit", "proxy", "receipt", "world", "industrial", "pmi", "basis", "marks", "iv")
     },
@@ -134,7 +138,7 @@ def _hf(rows, anchor, day):
 def facts(scope, cards):
     sym = scope["symbols"][0]
     day = scope["day"]
-    if not re.fullmatch(r"(?:AU|CU|AG)\d{4}\.SHF", sym):
+    if not re.fullmatch(r"(?:AU|CU|AG|AL)\d{4}\.SHF", sym):
         return {}
     available = [
         (k, c)
@@ -558,11 +562,173 @@ def _check_silver(op, scope, cards, role):
                 _bad("silver unsupported comparison")
 
 
+def _aluminum_duties(scope, cards, role):
+    sym = scope["symbols"][0]
+    fields = {}
+    for ref, c in cards.items():
+        k = c["field"]
+        if (
+            c["scope"] != sym
+            or c["use"] != "observation"
+            or (
+                not k.startswith("al_")
+                and k
+                not in (
+                    "basis",
+                    "warrants",
+                    "weekly_stock",
+                    "future",
+                    "month_iv",
+                    "straddle_close",
+                    "straddle_settle",
+                )
+            )
+        ):
+            continue
+        period = c["period"].replace("-", "")
+        if (
+            k in fields
+            or not c.get("known_at")
+            or c["known_at"] > scope["as_of"]
+            or not re.fullmatch(r"\d{8}", period)
+            or period > scope["day"]
+            or (
+                k not in ("weekly_stock", "al_social", "al_pmi", "al_export", "al_output")
+                and period != scope["day"]
+            )
+        ):
+            _bad("aluminum date or duplicate")
+        fields[k] = (ref, c["values"])
+    duties = {}
+
+    def use(tag, names, text):
+        if all(k in fields for k in names):
+            duties["al_" + tag] = dict(refs=[fields[k][0] for k in names], observation=text)
+
+    if "al_inputs" in fields:
+        pair = fields["al_inputs"][1]
+        if (
+            pair.get("delivery") != int(sym[2:6])
+            or "future" not in fields
+            or pair.get("al_close") != fields["future"][1]["close"]
+            or not _finite(pair.get("ao_close"))
+            or pair["ao_close"] <= 0
+        ):
+            _bad("aluminum price pair")
+
+    def direction(x):
+        return "增加" if x > 0 else "减少" if x < 0 else "持平"
+
+    joint = "options" in scope["modules"]
+    if role == MARKET:
+        use("spread", ["basis", "al_premium"], "长江参考基差与上海升贴水报价口径不同")
+    if role == "Social Analyst":
+        use("social", ["al_social"], "社会库存不是市场情绪调查")
+    if role == "News Analyst":
+        use("demand", ["al_pmi"], "制造业月度景气不能替代当日新闻")
+    if role == FUND:
+        if "warrants" in fields:
+            w = fields["warrants"][1]
+            use(
+                "stock",
+                ["warrants"],
+                f"铝注册仓单余额{w['volume']:g}吨"
+                if w["volume"] < 1e6
+                else f"铝注册仓单余额{w['volume']:.0f}吨",
+            )
+        use("social", ["al_social", "weekly_stock"], "社会库存与交易所周库存不能相加")
+        use("output", ["al_output"], "产量估计不能替代供需平衡")
+    if role == "Bull Researcher" and "warrants" in fields:
+        use("stock", ["warrants"], "注册仓单较前日" + direction(fields["warrants"][1]["change"]))
+    if role == "Bear Researcher" and "al_social" in fields and "change" in fields["al_social"][1]:
+        use("social", ["al_social"], "社会库存较上次观察" + direction(fields["al_social"][1]["change"]))
+    if role in ("Research Manager", "Portfolio Manager") or (role == "Trader" and not joint):
+        use("cost", ["al_inputs"], "氧化铝取同月期货，电价情景不能证明实际冶炼利润")
+    if role in ("Research Manager", "Aggressive Analyst", "Neutral Analyst"):
+        use("demand", ["al_export"], "未锻轧铝及铝材出口量不代表国内终端消费")
+    if role == RISK and not joint:
+        use("social", ["al_social", "warrants"], "仓单与社库的变化不能直接相抵")
+    if role == "Trader" and {"straddle_close", "straddle_settle"} <= fields.keys():
+
+        def verdict(k):
+            book = fields[k][1]
+            if book.get("tonnes_per_lot") != 5 or not _finite(book.get("buyer_net")):
+                _bad("aluminum lot")
+            return "盈利" if book["buyer_net"] > 0 else "亏损" if book["buyer_net"] < 0 else "持平"
+
+        use(
+            "marks",
+            ["straddle_close", "straddle_settle"],
+            f"跨式买方收盘{verdict('straddle_close')}、结算{verdict('straddle_settle')}",
+        )
+    if joint and role == "Portfolio Manager" and "month_iv" in fields:
+        ref, v = fields["month_iv"]
+        h = facts(scope, cards).get("hf_rv")
+        if h and all(_finite(v.get(k)) for k in ("atm_iv", "rv_term", "settle_iv")):
+
+            def side(x, y):
+                return "高于" if x > y else "低于" if x < y else "等于"
+
+            total = cards[h["ref"]]["values"]["value"]
+            duties["al_iv"] = dict(
+                refs=[ref, h["ref"]],
+                observation=(
+                    f"收盘隐波{side(v['atm_iv'], v['rv_term'])}同窗日频波动，结算隐波{side(v['settle_iv'], v['rv_term'])}同窗日频波动，收盘隐波{side(v['atm_iv'], total)}同窗分钟总波动"
+                ),
+            )
+    return duties
+
+
+def _check_aluminum(op, scope, cards, role):
+    reason = _norm(op["reason"])
+    for duty in assignment(scope, cards, role).values():
+        sentence = _norm(duty["observation"])
+        if (
+            reason.count(sentence) != 1
+            or not set(duty["refs"]) <= set(op["supports"])
+            or re.search(r"(?:并非|不是|未见|否认|不)" + re.escape(sentence), reason)
+        ):
+            _bad("aluminum required observation")
+        reason = reason.replace(sentence, "", 1)
+    for block in (reason, _norm(op["falsifier"])):
+        if re.search(
+            r"\d|主力|主连|千克|公斤|每克|ICSG|买权|卖权|升水|(?<!升)贴水|注销量为|高估|低估|SHARPE|夏普",
+            block,
+        ):
+            _bad("aluminum unsupported metric")
+        if re.search(r"末端补一句|指定句|必须照录|原样复制|标记均为负|电价情景已验证", block):
+            _bad("aluminum unsupported text")
+        if role == MARKET and re.search("隐波|波动|前瞻|期权|仓单增减|成交量放大", block):
+            _bad("aluminum market scope")
+        if re.search(
+            r"(?:隐波|隐含波动|波动率|前瞻波动|点差).{0,9}(?:回落|上行|上升|走低|持续|为负|为正|骤升)", block
+        ):
+            _bad("aluminum unsupported vol")
+        for s in re.split(r"[。;,!?]|但|然而|却", block):
+            if re.search(
+                r"(?:不能|不代表|不等于|不足以|并非|不是|不可|没有|不证明|缺少|缺乏|未必|未证实|无法|难以|不应|非成交|不构成)",
+                s,
+            ):
+                continue
+            if re.search(
+                r"可成交|可执行|保证获利|无风险套利|(?:情景|余额|价差|余量|测算).{0,16}(?:就是|即|代表|证明|反映|等于|为|=|是|确认|算出).{0,8}(?:利润|盈利|亏损)|(?:仓单|社库|社会库存|周库存).{0,12}(?:相加|加总|合计|等于|相抵|就是|抵消|可替代)|(?:出口|PMI|仓单|社库|产量).{0,10}(?:证明|意味着|确认|表明|代表|导致).{0,8}(?:内需|消费|需求|短缺|过剩)",
+                s,
+            ):
+                _bad("aluminum inference")
+            if not _COND.search(s) and re.search(
+                r"(?:实际电价|冶炼利润|吨铝利润|铝厂利润|实际利润|电价|需求|消费|量能|成交量|社库|仓单|库存|产量|开工率)(?:已|持续|明显|正在|确定|实现|较前日|较上次|环比|同比|出现|为)*(?:增加|减少|扩张|回升|增长|盈利|亏损|转正|收窄|扩大|下降|上升|走强|走弱|转弱|放大|稳定|强劲|回暖|显著|为正|为负)|(?:隐波|隐含波动率|IV|波动率|期价|现货价).{0,12}(?:高于|低于|等于)",
+                s,
+            ):
+                _bad("aluminum unverified direction")
+
+
 def assignment(scope, cards, role):
     f = facts(scope, cards)
     a = _gold_duties(scope, cards, role) if scope["symbols"][0].startswith("AU") else {}
     if scope["symbols"][0].startswith("AG"):
         a = _silver_duties(scope, cards, role)
+    if scope["symbols"][0].startswith("AL"):
+        a = _aluminum_duties(scope, cards, role)
     if role == MARKET and "curve" in f:
         c = f["curve"]
         a["curve"] = {"refs": c["refs"], "observation": "收盘曲线为" + c["shape"]}
@@ -595,14 +761,16 @@ def _kind(word):
 
 def _implied(sentence):
     pair = re.search(
-        r"((?:CU|AU|AG)\d{4}|近月|远月)(?:期货|合约)?(?:收盘价?|价格)?(升过|高于|超过|升破|大于|低于|小于|跌破|跌至|下穿|>|<)(?:锚点)?((?:CU|AU|AG)\d{4}|近月|远月)",
+        r"((?:CU|AU|AG|AL)\d{4}|近月|远月)(?:期货|合约)?(?:收盘价?|价格)?(升过|高于|超过|升破|大于|低于|小于|跌破|跌至|下穿|>|<)(?:锚点)?((?:CU|AU|AG|AL)\d{4}|近月|远月)",
         sentence,
     )
     if not pair:
         return None
-    if pair[1] == pair[3] or pair[1].startswith(("CU", "AU", "AG")) != pair[3].startswith(("CU", "AU", "AG")):
+    if pair[1] == pair[3] or pair[1].startswith(("CU", "AU", "AG", "AL")) != pair[3].startswith(
+        ("CU", "AU", "AG", "AL")
+    ):
         return None
-    near = pair[1] == "近月" if not pair[1].startswith(("CU", "AU", "AG")) else pair[1] < pair[3]
+    near = pair[1] == "近月" if not pair[1].startswith(("CU", "AU", "AG", "AL")) else pair[1] < pair[3]
     higher = pair[2] in ("升过", "高于", "超过", "升破", "大于", ">")
     return "Backwardation" if higher == near else "Contango"
 
@@ -703,7 +871,7 @@ def _cross_month_claims(text, cards, refs):
         ):
             _bad("hf support")
         claim = re.search(
-            r"((?:CU|AU|AG)\d{4}(?:[/、](?:CU|AU|AG)?\d{4})+)(?:的)?收盘(?:与|和|及|、)结算(?:口径)?IV均(高|低)于(?:同窗|历史)*RV",
+            r"((?:CU|AU|AG|AL)\d{4}(?:[/、](?:CU|AU|AG|AL)?\d{4})+)(?:的)?收盘(?:与|和|及|、)结算(?:口径)?IV均(高|低)于(?:同窗|历史)*RV",
             part,
         )
         if not claim:
@@ -771,7 +939,7 @@ def _boundaries(text, curve):
                     continue
                 if re.match(r"[^,;。]{0,9}(?:失效|推翻|不成立|证伪)", sentence[hit.end() :]):
                     continue
-                legs = set(re.findall(r"(?:CU|AU|AG)\d{4}", before))
+                legs = set(re.findall(r"(?:CU|AU|AG|AL)\d{4}", before))
                 if not (len(legs) >= 2 or re.search("近月.*远月|月差", before)):
                     continue
                 if re.search("全部相邻|所有相邻|各相邻", before):
@@ -832,6 +1000,8 @@ def validate_quality(op, scope, cards, role):
         _check_gold(op, scope, cards, role)
     if scope["symbols"][0].startswith("AG"):
         _check_silver(op, scope, cards, role)
+    if scope["symbols"][0].startswith("AL"):
+        _check_aluminum(op, scope, cards, role)
     f = facts(scope, cards)
     refs = set(op["supports"])
     reason = _norm(op["reason"])

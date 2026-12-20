@@ -20,6 +20,7 @@ class MetalSpec:
 # Per-side CNY examples for reproducing the marked paths, not execution fees.
 PROFILES = {
     "CU": MetalSpec("铜", "吨", "tonnes_per_lot", 5, 15, 75),
+    "AL": MetalSpec("铝", "吨", "tonnes_per_lot", 5, 15, 75),
     "AG": MetalSpec("白银", "千克", "kg_per_lot", 15, 15, 75),
     "AU": MetalSpec("黄金", "千克", "grams_per_lot", 1000, 15, 75),
 }
@@ -32,7 +33,7 @@ def profile(symbol):
     return PROFILES[m[1]]
 
 
-def precious_receipts(db, request):
+def dated_receipts(db, request):
     """Require two complete sets and the CST timestamp of every deduplicated warehouse."""
     day = request["trade_date"]
     days = [
@@ -42,7 +43,7 @@ def precious_receipts(db, request):
             (day,),
         )
     ]
-    if len(days) != 2 or days[0] != day or request["product"] not in ("AU", "AG"):
+    if len(days) != 2 or days[0] != day or request["product"] not in ("AU", "AG", "AL"):
         return None
     spec = PROFILES[request["product"]]
     records = db.execute(
@@ -86,6 +87,10 @@ def precious_receipts(db, request):
         change=sum(v[1] for v in cur.values()),
         basis="SHFE registered warrants, not weekly stock",
     )
+
+
+def precious_receipts(db, request):
+    return dated_receipts(db, request) if request["product"] in ("AU", "AG") else None
 
 
 def gold_receipts(db, request):

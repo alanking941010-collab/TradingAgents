@@ -33,6 +33,11 @@ def verified(packet):
             continue
         v = c["values"]
         name = c["scope"]
+        if scope["symbols"][0].startswith("AL") and not scope.get("relation"):
+            _check(
+                bool(re.fullmatch(r"AL\d{2}(?:0[1-9]|1[0-2])\.SHF", name)) and c.get("use") == "observation",
+                "aluminum contract mismatch",
+            )
         if scope["symbols"][0].startswith("AG") and not scope.get("relation"):
             _check(
                 bool(re.fullmatch(r"AG\d{2}(?:0[1-9]|1[0-2])\.SHF", name)) and c.get("use") == "observation",

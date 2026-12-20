@@ -176,8 +176,11 @@ def section(p, private):
             and (not p.get("contract") or f["ts_code"] == p["contract"]),
             "exact futures close unavailable",
         )
-        if p.get("product") == "CU":
+        if p.get("product") in ("CU", "AL"):
             check(not spot or spot["unit"] == "CNY/t")
+        if p.get("product") == "AL":
+            check(not w or w["unit"] == "吨")
+            check(not stock or stock["unit"] == "吨")
         if p.get("product") == "AU":
             check(not spot or spot["unit"] == "CNY/g")
             check(not w or w["unit"] == "千克")
@@ -187,6 +190,8 @@ def section(p, private):
             check(not w or w["unit"] == "千克")
             check(not stock or stock["unit"] == "千克")
         unit = spot.get("unit", "CNY/g" if p.get("product") == "AU" else "CNY/kg" if silver else "")
+        if p.get("product") == "AL":
+            unit = "CNY/t"
         unit = {"CNY/t": "元 / 吨", "CNY/kg": "元 / 千克", "CNY/g": "元 / 克"}.get(unit, unit)
         add("期货收盘", fmt(f["close"], 2), f["ts_code"] + "  " + unit)
         add("上金所递延代理" if silver else "现货报价", fmt(spot.get("value"), 2), unit or "缺少同日现货")
@@ -239,6 +244,22 @@ def section(p, private):
             if fit:
                 add("同月共同收益", str(fit["n"]) + " 组", "沪金、沪铜单独与联合解释度")
                 add("联合解释度", f"{fit['both']:.2%}", f"沪金 {fit['au']:.2%} / 沪铜 {fit['cu']:.2%}")
+        if p.get("product") == "AL":
+            title = "沪铝与同月原料"
+            note = "上海升贴水与长江参考基差不是同一指标。社会库存、交易所周库存和仓单不可相加。未取得真实电价和完全成本，不报实际利润。"
+            for k, label, field in [
+                ("al_inputs", "氧化铝期货", "ao_close"),
+                ("al_social", "社会库存", "value"),
+                ("al_export", "未锻轧铝及铝材出口", "value"),
+            ]:
+                x = source(k)
+                if x:
+                    when = date_str(x["period"])[:7] if k == "al_export" else date_str(x["period"])
+                    add(
+                        label,
+                        fmt(x["values"][field], 2),
+                        when + " · " + ("同月元/吨" if k == "al_inputs" else "吨"),
+                    )
     elif mods == ["commodity", "options"]:
         title = "平值隐含波动率"
         label = "期权"
@@ -478,7 +499,7 @@ def generate(
     if any(x is not None for x in review_args) or any(i.startswith("review:") for i in items):
         check(
             len(items) == 1
-            and re.fullmatch(r"review:(?:CU|AU|AG)[0-9]{2}(?:0[1-9]|1[0-2])", items[0])
+            and re.fullmatch(r"review:(?:CU|AU|AG|AL)[0-9]{2}(?:0[1-9]|1[0-2])", items[0])
             and all(review_args)
             and account is None
             and iv_archive is None
@@ -511,7 +532,10 @@ def generate(
                 opts = dict(iv_mode="review", iv_basis="both", iv_archive=iv_archive)
             if kind == "commodity":
                 check(
-                    re.fullmatch(r"CU|(?:AU|AG)(?:[0-9]{2}(?:0[1-9]|1[0-2]))?", code.upper()),
+                    re.fullmatch(
+                        r"CU|(?:AU|AG)(?:[0-9]{2}(?:0[1-9]|1[0-2]))?|AL[0-9]{2}(?:0[1-9]|1[0-2])",
+                        code.upper(),
+                    ),
                     "unsupported physical report",
                 )
             p = research(

@@ -14,7 +14,7 @@ def native_scope(req):
         return False
     return req["modules"] == ["commodity", "options"] or (
         req["modules"] == ["commodity"]
-        and req.get("product") in ("AU", "AG")
+        and req.get("product") in ("AU", "AG", "AL")
         and bool(re.fullmatch(req["product"] + r"(?:\d{4}\.SHF)?", req.get("symbol", "")))
     )
 

@@ -49,11 +49,11 @@ def verify_record(item):
         and item["modules"] == scope["modules"]
         and (
             scope["modules"] == ["commodity", "options"]
-            or (item["symbol"].startswith(("AU", "AG")) and scope["modules"] == ["commodity"])
+            or (item["symbol"].startswith(("AU", "AG", "AL")) and scope["modules"] == ["commodity"])
         )
         and not scope.get("relation")
         and scope["symbols"] == [item["symbol"]]
-        and re.fullmatch(r"(?:CU|AU|AG)\d{2}(?:0[1-9]|1[0-2])\.SHF", item["symbol"])
+        and re.fullmatch(r"(?:CU|AU|AG|AL)\d{2}(?:0[1-9]|1[0-2])\.SHF", item["symbol"])
         and scope["day"] == item["trade_date"]
         and scope["as_of"] == item["as_of"]
         and scope["mode"] == "retrospective",
@@ -144,6 +144,10 @@ def volatility_rows(p, d):
 
 def sections_for(item):
     p, d, op = verify_record(item)
+    if item["symbol"].startswith("AL"):
+        from .aluminum_report import sections as aluminum_sections
+
+        return aluminum_sections(item, p, d, op)
     if item["symbol"].startswith("AG"):
         from .silver_report import sections as silver_sections
 

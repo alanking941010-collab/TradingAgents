@@ -172,6 +172,8 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                     if packet["scope"]["symbols"][0].startswith("AU")
                     else "。沪银：只输出本职意见。指定观察句后仅补一句不超过二十字的研究局限，勿复述行情，不写数字、代码、单位、价差或高低方向。反证只写若取得哪种新证据会重估。"
                     if packet["scope"]["symbols"][0].startswith("AG")
+                    else "。沪铝严格只写各条指定观察原句加一句短判断。不要复述任何额外行情，不写数字、方向、引用代码及主力等字眼，反证只说待核资料。"
+                    if packet["scope"]["symbols"][0].startswith("AL")
                     else ""
                 )
                 + (

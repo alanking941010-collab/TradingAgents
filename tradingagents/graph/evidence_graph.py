@@ -187,6 +187,14 @@ def prompt(packet, role, turns):
     fields = {c["field"] for c in visible.values()}
     joint = {"commodity", "options"} <= set(packet["scope"]["modules"])
     duties = {}
+    aluminum = routed(packet) and packet["scope"]["symbols"][0].startswith("AL")
+    if aluminum:
+        system += (
+            "沪铝指定月，价元每吨，每手五吨。长江均价减所选期货收盘是参考基差，上海升贴水为另一序列。"
+            "al_inputs 为铝和氧化铝同月期货收盘，不是采购成本。无铝厂电价、阳极及完整成本，情景仅作敏感性，不得报告实际利润。"
+            "al_social 是社会库存，weekly_stock 是交易所周库存，warrants 是注册仓单，单位吨。三者时间与覆盖不同，有交叠，不能相加相抵。"
+            "al_output 是历史原铝产量估计，不能推断当期。al_export 是出口，al_pmi 是制造业月度景气，不代表国内消费。"
+        )
     silver = routed(packet) and packet["scope"]["symbols"][0].startswith("AG")
     if silver:
         system += (
@@ -237,7 +245,7 @@ def prompt(packet, role, turns):
     if "etf" in packet["scope"]["modules"]:
         info["verified_premium"] = premium_fact(packet)
         system += "price_vs_nav 的 above 表示溢价，买方付出额外成本；below 是折价。不要为角色立场颠倒价差。"
-    if joint or gold or silver:
+    if joint or gold or silver or aluminum:
         from .volatility_review import verified
 
         facts = verified(packet)
@@ -311,6 +319,23 @@ def prompt(packet, role, turns):
                 info["priority_refs"] = list(dict.fromkeys(required + candidates))[:6]
                 system += "优先核实并引用 priority_refs 中与判断直接相关的记录。"
 
+    if aluminum:
+        if not joint:
+            info.pop("verified_volatility", None)
+        if duties:
+            info["priority_refs"] = list(dict.fromkeys(k for d in duties.values() for k in d["refs"]))
+        system = system.replace("理由约80字，反证约35字", "理由为指定观察加一句研究判断，反证只写一句")
+        system += (
+            "严格要求：先复制各条observation至reason各一次，句号隔开，supports包含指定全部refs。仅在末尾补一句定性判断，反证写若取得何种证据则重估。"
+            "除指定句外只用简短中文，不写任何数字、英文代码、日期、单位、方向高低、主力或其他行情事实。无新闻及社交样本的相应角色弃权。"
+            "不复述上游，不引入库存变化或终端消费判断。强调本角色最需要的新增证据。"
+            "每个指定句完整抄录一次，其他文字限一句不超过二十个汉字的推断，勿写字段名、合约代号、时段长度、数值、价格关系或指令文字。"
+            "不能以单期数据判断量能、升贴水变化或隐波涨跌。反证中也只写新增证据种类，不写数字。"
+        )
+        if role == "Market Analyst":
+            system += "只讨论报价时点差异对基差代表性的影响。除指定句，只说两项数据，不出现升贴水、主力、代码等词或波动判断。"
+        if joint:
+            system += "仅保守风控本角色解释日内对冲难以覆盖隔夜跳空。其余角色不提跳空。两套标记不是成交。历史波动对照不是错价证据。"
     if silver:
         # The general prompt encourages copying too many upstream numbers. Keep the
         # packet unchanged and ask for a judgment on this role's evidence only.
