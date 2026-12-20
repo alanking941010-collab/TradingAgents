@@ -186,10 +186,21 @@ def prompt(packet, role, turns):
         )
     fields = {c["field"] for c in visible.values()}
     joint = {"commodity", "options"} <= set(packet["scope"]["modules"])
-    if joint:
+    duties = {}
+    gold = routed(packet) and packet["scope"]["symbols"][0].startswith("AU")
+    if gold:
         system += (
-            "固定交割月；仓单及周库存分日期、单位吨，前20席多减空是手，非客户持仓。无同步盘口不得声称可成交。"
+            "研究固定沪金月。期货与上金所现货元/克，每手1000克。仓单及周库存用千克，不用铜口径，不能加总。"
+            "LBMA为伦敦PM定盘，COMEX为同交割月期货结算，美元/金衡盎司，和人民币汇率、沪金非同步。"
+            "DFII10实际利率，DTWEXBGS广义美元，DEXCHUS人民币/美元，VIXCLS风险代理；GLD持金为吨，COT为非商业仓位手数。"
+            "gold_fit为四因子样本内回归，同日same与取严格此前共同观察日prior使用相同收益，r2/adj为小数，不是当日归因或预测。"
+            "不得把残差或代理视作避险需求。known_at是可见时间，不等于发布日期。除指定原句外只做定性推论，不另写数字。"
+            "理由和反证均受校验；无新闻或社交直接证据则相应角色弃权。"
         )
+    if joint:
+        system += "固定交割月；前20席多减空是手，非客户持仓。无同步盘口不得声称可成交。"
+        if not gold:
+            system += "仓单及周库存分日期、单位吨。"
         if "warrants" in fields:
             system += "warrants.volume是期末仓单余额，change是净变化，均不能推出注销量。周库存和仓单按各自period陈述。"
         if "supply_demand" in fields and packet["scope"]["symbols"][0].startswith("CU"):
@@ -218,7 +229,7 @@ def prompt(packet, role, turns):
     if "etf" in packet["scope"]["modules"]:
         info["verified_premium"] = premium_fact(packet)
         system += "price_vs_nav 的 above 表示溢价，买方付出额外成本；below 是折价。不要为角色立场颠倒价差。"
-    if joint:
+    if joint or gold:
         from .volatility_review import verified
 
         facts = verified(packet)
@@ -260,7 +271,7 @@ def prompt(packet, role, turns):
                 system += (
                     "仓单、席位和价格只是背景，不能代替新闻或社交数据。无直接证据时引用背景说明缺口并弃权。"
                 )
-            if role in ("Trader", "Conservative Analyst"):
+            if joint and role in ("Trader", "Conservative Analyst"):
                 system += "对照收盘、结算两套跨式的成本及对冲结果并分别引用，标记日数不等于交易次数。"
         else:
             info["verified_volatility"] = facts
@@ -292,6 +303,29 @@ def prompt(packet, role, turns):
                 info["priority_refs"] = list(dict.fromkeys(required + candidates))[:6]
                 system += "优先核实并引用 priority_refs 中与判断直接相关的记录。"
 
+    if gold:
+        if not joint:
+            info.pop("verified_volatility", None)
+        else:
+            system += "结算对照另用结算价计算Delta和手数，不能视作收盘交易。示例费用非实盘。高频总RV含跳空，差额不是跳空贡献。"
+        system += (
+            "指定交割月仅称‘该合约’，不可称‘主力’。仓单不等于库存；持仓与成交只有单期，禁止说平稳、放大、收缩、处高低位。"
+            "基差采用现货减同月期货收盘，负数仅称‘现货贴水’，正数称‘现货升水’。不要比较现货与期货结算。"
+            "仓单变化仅对比前一日，不能外推整周或整月。单个合约的不同回看长度不是不同交割月。"
+            "不要比较窗口涨幅。仅调整后R²可以为负，未调整R²不可为负。"
+            "无须复述其他角色事实。除指定观察外，理由限一条简短定性判断，反证限一条可观察条件，尽量不重复上游。"
+            "严格执行：reason和falsifier除原样照录的observation外，禁止一切数字（不写金额、百分比、日期、R²数值和编号）。"
+            "每个观察句独立成句，以句号分隔。无需抄卡片表格。只写一条本角色的定性推论和一个短反证条件。"
+            "单期GLD和COT没有历史分位，不得说偏高、低位或拥挤。不能直接比较美元金价与沪金高低。"
+            "仓单不变不代表周库存不变。无同步盘口，统一写‘仅为历史标记’。单对月差仅推翻该月差，不能反驳全曲线。"
+        )
+        if joint:
+            system += "IV与RV比较必须分清日频收盘和分钟总波动两种口径；除指定观察句外勿断言隐波偏高或偏低。"
+        if role == "Trader" and joint:
+            system += "照抄指定买方观察句后，仅解释对冲限制，不写卖方、不写盈亏金额或其他月份；反证只写若取得同步盘口则复核。"
+        if duties:
+            info["priority_refs"] = list(dict.fromkeys(ref for d in duties.values() for ref in d["refs"]))
+            system += "先在reason中完整复制每个observation，supports必须包含priority_refs的所有编号，再解释含义；不要在正文写编号。"
     if packet.get("sensitivity"):
         info["sensitivity"] = packet["sensitivity"]
         info["ttm_vs_annual_yi"] = [

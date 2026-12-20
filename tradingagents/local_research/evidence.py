@@ -170,7 +170,7 @@ def prepare(
     if native is not None:
         return native
     packet = research(question, as_of, **args)
-    if r["modules"] == ["commodity", "options"] and not r.get("relation"):
+    if (r["modules"] == ["commodity", "options"] or r.get("product") == "AU") and not r.get("relation"):
         for problem in packet.get("limits", []):
             if re.fullmatch(
                 r"(TUSHARE|METALS|SHFE_OPTIONS):(?:IO_FAILURE|DatabaseError|OSError|PermissionError)", problem
@@ -244,6 +244,10 @@ def prepare(
         if use != "observation" and ident not in constraints:
             constraints.append(ident)
 
+    if r.get("product") == "AU" and not r.get("relation"):
+        from .gold_macro import publish
+
+        publish(data, r["symbol"], day, cut, add)
     legs = data.get("legs") or {r["symbol"]: {"observations": data}}
     anchors = set()
     for leg, part in legs.items():

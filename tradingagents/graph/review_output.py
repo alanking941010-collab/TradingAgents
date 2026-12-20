@@ -99,6 +99,7 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
         wire = json.loads(messages[1][1])
         if (
             wire["role"] != role
+            or wire.get("scope") != packet["scope"]
             or wire.get("key_evidence", {}) != assignment(packet["scope"], expected, role)
             or restore_cards(wire) != expected
             or set(wire["allowed_supports"]) != {k for k, c in expected.items() if c["use"] == "observation"}
@@ -162,10 +163,15 @@ def invoke_role(model, schema, validator, messages, role, packet, attempts):
                 "supports 填1至6个不重复的 allowed_supports 编号；constraints 逐字复制 required_constraints，空则 []。"
                 + (
                     "只用当前可见卡片，编号只写数组。省略不确定的数值和窗口，说明判断依据和证伪条件。禁止从历史价差推断错价。"
-                    if "options" in packet["scope"]["modules"]
+                    if "options" in packet["scope"]["modules"] or routed(packet)
                     else "编号只写在数组。请省略现金、PE门槛和利润金额，核对方向。ETF价格高于净值是溢价而非折让。"
                 )
                 + event.get("detail", "")
+                + (
+                    "。黄金：除逐字复制的观察句外，不写数字，只称该合约，严禁主力、主连字样，严禁声称成交或持仓平稳或高低，避免价格比较。另写简短定性解释和可观察的证伪条件，不写成交主张和卖方符号。"
+                    if packet["scope"]["symbols"][0].startswith("AU")
+                    else ""
+                )
                 + (
                     "。请在理由照录key_evidence的观察并说明影响，引用全部指定编号。"
                     + "".join(HINTS[k] for k in wire["key_evidence"])

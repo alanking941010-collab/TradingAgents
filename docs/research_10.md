@@ -7,7 +7,7 @@ python -B -X utf8 scripts/research_report.py --item equity:600183.SH --item etf:
 ```
 
 - `equity` 与 `etf` 使用带交易所后缀的证券代码。股票估值与报告期累计数分列。折溢价只配对同日收盘价和单位净值；事后可见的净值不代表当时能够交易。
-- 首个商品模板为 `commodity:CU`，只看铜的期现、库存与供需。`iv` 单独指定交割月和研究版本库，按 review 读取纯收盘和纯结算两套数据。核验失败的口径不展示为有效 IV。
+- `commodity:CU` 查看铜的期现、库存与供需；`commodity:AU` 和 `commodity:AU2701` 提供黄金普通商品快照（不含角色评审）。`iv` 单独指定交割月和研究版本库，按 review 读取纯收盘和纯结算两套数据。核验失败的口径不展示为有效 IV。
 - 市场版显式追加 `--ov-script "$OV_NOTES"` 可调用本机受信任的 `ov_notes.py`，只写公开指标的 Markdown 到 `Research_Notes/TradingAgents/Reports/`，回读一致后保存 `archive.json`。原始快照和 Word 文件在本机。
 - 组合需另起一次运行，不能选用云归档或混入公开报告。权重分母是证券市值。快照日与行情日不同只表示旧数量重估，不推断当前实仓与信用负债。
 
@@ -27,3 +27,17 @@ python scripts/research_report.py --item review:CU2701 --trade-date "$DAY" --as-
 ```
 
 `REF` 取首条命令成功返回的 reference。生成报告不调用模型。报告先按原问题重取，核对截止、合约、任务、卡片版本、裁决摘要与全部角色引用，重放裁决。错误或缺失时拒绝出报。仅限本地公开研究，不能与私有组合、自动归档或其他项目混用。每页附证据编号，原始卡和逐角色意见见 inputs.json。单个月差反转、数据可见日和汇总波动率均不足以证明全曲线反转、官方发布日期和具体跳空时段。
+
+## 黄金两题共用入口
+
+在项目环境中设置 `ROOT`、`OUTPUT` 为仓库外独立目录，WSL 可设置 `TRADINGAGENTS_NATIVE_REVIEW_PYTHON` 指向受信任的原生解释器。原生辅助仅接收白名单单标的公开请求。`QUESTION` 在两题中分别设为“黄金 AU2701 宏观与方向：实际利率、美元和避险需求能解释多少金价变化？”和“黄金 AU2701 期权开仓即 Delta 对冲、每日收盘再平衡，同月 IV 与 RV、跨式损益如何？”，为每题使用独立 `TASK` 与归档根目录。
+
+```bash
+DAY=20261218
+CUT=2026-12-19T07:15:31+08:00
+.venv/bin/python -B scripts/review_evidence.py "$QUESTION" --symbol AU2701 --trade-date "$DAY" --as-of "$CUT" --iv-mode review --task "$TASK" --archive "$ROOT"
+# 确认公开卡片后，上一条显式追加 --live；仅取 REVIEWED 返回的 reference 作为 REF。
+.venv/bin/python -B scripts/research_report.py --item review:AU2701 --trade-date "$DAY" --as-of "$CUT" --review-root "$ROOT" --review-ref "$REF" --review-question "$QUESTION" --review-task "$TASK" --out "$OUTPUT"
+```
+
+使用任务作用域选择黄金宏观或联合版；仅接受事后公开评审。生成时重读、比对同包、核对每个角色的可见引用、重放裁决、复算基差及对冲账本，校验文件清单。程序表格与定性观点摘录分开；未取得合格证据时显式留缺，锚定月未能核验则拒绝出具联合报告。不能合并其他报告、账户或云归档。旧稿只作审计，不替换验证失败的版本。

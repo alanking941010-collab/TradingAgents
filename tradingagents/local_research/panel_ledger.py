@@ -3,6 +3,7 @@
 import math
 
 from .iv_verification import RATE, positive, price, solve
+from .metal_specs import profile
 from .store import _stamp
 
 
@@ -22,8 +23,9 @@ def delta(f, k, n, cp, premium):
 
 
 def ledger(days, quotes, expiry, term, cutoff, contract, basis):
-    # The 5-session path and friction schedule are explicit research assumptions for CU.
-    lots, multiplier, option_cost, future_cost = 10, 5, 15, 75
+    spec = profile(contract)
+    lots, multiplier = 10, spec.multiplier
+    option_cost, future_cost = spec.option_side, spec.future_side
     require(len(days) == 6 and basis in ("close", "settle") and term >= 1)
     groups = {}
     times = []
@@ -44,7 +46,14 @@ def ledger(days, quotes, expiry, term, cutoff, contract, basis):
         )
         groups[key] = row
     strikes = [
-        k for day, k, cp in groups if day == days[0]["trade_date"] and cp == "C" and (day, k, "P") in groups
+        k
+        for day, k, cp in groups
+        if day == days[0]["trade_date"]
+        and cp == "C"
+        and (day, k, "P") in groups
+        and (
+            not contract.startswith("AU") or all(positive(groups[day, k, side]["vol"]) for side in ("C", "P"))
+        )
     ]
     require(strikes)
     strike = min(strikes, key=lambda k: (abs(k - days[0]["close"]), k))
@@ -78,6 +87,9 @@ def ledger(days, quotes, expiry, term, cutoff, contract, basis):
         futures -= multiplier * change * f
         path[f"day_{i}"] = day
         path[f"hedge_{i}"] = position
+        if contract.startswith("AU"):
+            path[f"future_{i}"] = f
+            path[f"premium_{i}"] = premium
         if i:
             path[f"gross_{i}"] = multiplier * (
                 held * (f - marks[i - 1][1]) + lots * (premium - marks[i - 1][2])
@@ -89,7 +101,7 @@ def ledger(days, quotes, expiry, term, cutoff, contract, basis):
     return dict(
         strike=strike,
         lots_per_leg=lots,
-        tonnes_per_lot=multiplier,
+        **{spec.lot_key: multiplier},
         option_per_side=option_cost,
         future_per_side=future_cost,
         turnover=turnover,

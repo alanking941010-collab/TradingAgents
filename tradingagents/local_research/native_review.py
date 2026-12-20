@@ -9,9 +9,19 @@ from pathlib import Path
 from .identity import digest, encoded
 
 
+def native_scope(req):
+    if req.get("relation"):
+        return False
+    return req["modules"] == ["commodity", "options"] or (
+        req["modules"] == ["commodity"]
+        and req.get("product") == "AU"
+        and bool(re.fullmatch(r"AU(?:\d{4}\.SHF)?", req.get("symbol", "")))
+    )
+
+
 def native_prepare(req, question, as_of, args, *, extras):
     exe = os.environ.get("TRADINGAGENTS_NATIVE_REVIEW_PYTHON")
-    if not exe or os.name == "nt" or req["modules"] != ["commodity", "options"] or req.get("relation"):
+    if not exe or os.name == "nt" or not native_scope(req):
         return None
     if any(x is not None for x in extras) or any(
         os.environ.get("TRADINGAGENTS_" + name + "_DB") for name in ("TUSHARE", "METALS", "SHFE_OPTIONS")

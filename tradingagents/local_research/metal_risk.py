@@ -122,7 +122,7 @@ def fit(pairs, shock):
     )
 
 
-def factor(db, r, name, bars):
+def factor(db, r, name, bars, history=None):
     unit, change, shock = FACTORS[name]
     day = local_date(r["trade_date"])
     lower = (dt.date.fromisoformat(day) - dt.timedelta(days=180)).isoformat()
@@ -149,6 +149,8 @@ def factor(db, r, name, bars):
         ):
             return None
         levels[d] = x["value"]
+    if history is not None:
+        history[name] = levels
     dates = sorted(levels, reverse=True)
     recent = dates[0]
     age = (dt.date.fromisoformat(day) - dt.date.fromisoformat(recent)).days
@@ -219,6 +221,7 @@ def assess(r, save, data, limits, metals, bars):
             if age(period) > 120:
                 limits.append("STALE_" + k.upper())
     factors = {}
+    factor_history = {}
     if metals is not None:
         try:
             w = receipts(metals, r)
@@ -228,11 +231,15 @@ def assess(r, save, data, limits, metals, bars):
             pass
         for name in FACTORS:
             try:
-                item = factor(metals, r, name, bars)
+                item = factor(metals, r, name, bars, factor_history)
             except (sqlite3.Error, ValueError, ArithmeticError):
                 item = None
             if item:
                 factors[name] = item
+    if p == "AU":
+        from .gold_macro import collect
+
+        collect(metals, r, save, data, limits, bars, factors, factor_history)
     profile["coverage"] = {
         key: key in data
         for key in (

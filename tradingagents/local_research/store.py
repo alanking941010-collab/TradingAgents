@@ -422,6 +422,17 @@ def research(
 
         if not collect("METALS", assess_available):
             assess(req, save, data, limits, None, bars)
+        if req["product"] == "AU" and "warrants" not in data:
+            from .metal_specs import gold_receipts
+
+            receipt = collect("TUSHARE", lambda db, r, add: gold_receipts(db, r))
+            if receipt:
+                save("warrants", receipt)
+                coverage = data.get("physical_coverage")
+                if isinstance(coverage, dict):
+                    coverage["coverage"]["warrants"] = True
+                if "NO_VERIFIED_SAME_DAY_WARRANTS" in limits:
+                    limits.remove("NO_VERIFIED_SAME_DAY_WARRANTS")
         if "options" in modules:
             f = data.get("future")
             collect(

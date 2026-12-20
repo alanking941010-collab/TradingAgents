@@ -14,7 +14,7 @@ def main():
         "--item",
         action="append",
         required=True,
-        help="equity:CODE, etf:CODE, commodity:CU, iv:MONTH or portfolio alone",
+        help="equity:CODE, etf:CODE, commodity:CU/AU/AUyymm, review:CUyymm/AUyymm, iv:MONTH or portfolio alone",
     )
     p.add_argument("--trade-date", required=True)
     p.add_argument("--as-of", required=True)
@@ -26,7 +26,7 @@ def main():
         type=Path,
         help="Explicitly archive the public Markdown projection via local ov_notes.py",
     )
-    p.add_argument("--review-root", type=Path, help="Public review archive (review:CUyymm only)")
+    p.add_argument("--review-root", type=Path, help="Public review archive (review:CUyymm or review:AUyymm)")
     p.add_argument("--review-ref", help="Exact decision SHA-256")
     p.add_argument("--review-task")
     p.add_argument("--review-question")

@@ -9,6 +9,10 @@ MARKET = "Market Analyst"
 FUND = "Fundamentals Analyst"
 RISK = "Conservative Analyst"
 HINTS = {
+    **{
+        k: "仅引用本角色指定的黄金卡，逐字照录观察句。"
+        for k in ("macro", "rates", "flows", "world", "risk", "marks", "iv", "receipt")
+    },
     "curve": "按交割月从近到远核对收盘；近高远低为Backwardation，反之Contango。反证可直接写两个月份的大小关系。",
     "supply": "ICSG 两列均为全球精炼铜，区别仅在是否季调。不要把季调解释成国内。",
     "hf_rv": "引用指定hf_rv，在理由中照录同窗总RV和连续RV，解释跳空对日内对冲的影响。波动率不可加，禁止相减估计跳空贡献。",
@@ -36,7 +40,9 @@ def _pct(n):
 def _curve(rows, anchor):
     points = []
     for k, c in rows:
-        if c["field"] != "curve" or not re.fullmatch(r"CU\d{2}(?:0[1-9]|1[0-2])\.SHF", c["scope"]):
+        if c["field"] != "curve" or not re.fullmatch(
+            re.escape(anchor[:2]) + r"\d{2}(?:0[1-9]|1[0-2])\.SHF", c["scope"]
+        ):
             continue
         v = c["values"]
         price = v.get("close")
@@ -72,7 +78,7 @@ def _hf(rows, anchor, day):
     if len(vals) != 1:
         return None
     n = vals[0].get("term_trading_days")
-    if type(n) != int or n < 2:
+    if type(n) is not int or n < 2:
         return None
     windows = [
         c["values"]
@@ -90,14 +96,14 @@ def _hf(rows, anchor, day):
         m = a.get("minutes")
         total = a.get("value")
         cont = a.get("continuous")
-        if type(m) != int or m not in (5, 15) or a.get("observations") != n:
+        if type(m) is not int or m not in (5, 15) or a.get("observations") != n:
             continue
         if a.get("annualization") != 252 or ref.get("annualization") != 252:
             continue
         if (
             a.get("end") != int(day)
             or ref.get("end") != int(day)
-            or type(a.get("start")) != int
+            or type(a.get("start")) is not int
             or a["start"] >= int(day)
             or a["start"] != ref.get("start")
         ):
@@ -124,7 +130,7 @@ def _hf(rows, anchor, day):
 def facts(scope, cards):
     sym = scope["symbols"][0]
     day = scope["day"]
-    if not re.fullmatch(r"CU\d{4}\.SHF", sym):
+    if not re.fullmatch(r"(?:AU|CU)\d{4}\.SHF", sym):
         return {}
     available = [
         (k, c)
@@ -145,7 +151,7 @@ def facts(scope, cards):
         and re.fullmatch(r"\d{4}-\d{2}", c["period"])
         and c["period"].replace("-", "") <= day[:6]
     ]
-    if len(supply) == 1:
+    if sym.startswith("CU") and len(supply) == 1:
         k, c = supply[0]
         v = c["values"]
         raw = v.get("refined_balance")
@@ -158,9 +164,234 @@ def facts(scope, cards):
     return out
 
 
+def _gold_duties(scope, cards, role):
+    """Bind a short, recomputable observation to this role's own dated cards."""
+    symbol = scope["symbols"][0]
+    fields = {}
+    for key, c in cards.items():
+        if c["scope"] != symbol or c["use"] != "observation":
+            continue
+        field = c["field"]
+        if not (
+            field.startswith("gold_")
+            or field in ("month_iv", "straddle_close", "straddle_settle", "warrants")
+        ):
+            continue
+        if (
+            field in fields
+            or not c["known_at"]
+            or c["known_at"] > scope["as_of"]
+            or c["period"].replace("-", "") > scope["day"]
+            or (not field.startswith("gold_") and c["period"].replace("-", "") != scope["day"])
+        ):
+            _bad("gold period or duplicate")
+        fields[field] = (key, c["values"])
+    duties = {}
+
+    def use(name, wanted, sentence):
+        if all(f in fields for f in wanted):
+            duties[name] = dict(refs=[fields[f][0] for f in wanted], observation=sentence)
+
+    if role == "Research Manager" and "gold_fit" in fields:
+        v = fields["gold_fit"][1]
+        if not (20 <= v["n"] <= 60 and 0 <= v["same_r2"] <= 1 and 0 <= v["prior_r2"] <= 1):
+            _bad("gold fit")
+        use(
+            "macro",
+            ["gold_fit"],
+            f"同样本{v['n']}组，同日R²{_pct(v['same_r2'])}%，错时R²{_pct(v['prior_r2'])}%",
+        )
+    if role in (MARKET, "Bear Researcher"):
+        if (role == MARKET) == ("options" not in scope["modules"]):
+            use(
+                "rates",
+                ["gold_DFII10", "gold_DTWEXBGS", "gold_DEXCHUS"],
+                "实际利率、广义美元与人民币汇率按各自观察日解读",
+            )
+    if role == FUND:
+        use("flows", ["gold_gld", "gold_cot"], "GLD持金与COT非商业净仓只是需求和仓位代理")
+        if "warrants" in fields:
+            use("receipt", ["warrants"], f"黄金仓单余额{fields['warrants'][1]['volume']:g}千克")
+    if role == "Bull Researcher":
+        use(
+            "world",
+            ["gold_lbma", "gold_comex", "gold_DEXCHUS"],
+            "伦敦定盘、COMEX结算与人民币汇率并非同步报价",
+        )
+    if role == "News Analyst":
+        use("risk", ["gold_VIXCLS"], "VIX只作风险背景")
+    if role == "Trader" and all(k in fields for k in ("straddle_close", "straddle_settle")):
+
+        def result(k):
+            v = fields["straddle_" + k][1]
+            return "盈利" if v["buyer_net"] > 0 else "亏损" if v["buyer_net"] < 0 else "持平"
+
+        use(
+            "marks",
+            ["straddle_close", "straddle_settle"],
+            f"{symbol[:6]}跨式买方收盘{result('close')}、结算{result('settle')}",
+        )
+    if role == "Portfolio Manager":
+        if "options" in scope["modules"]:
+            use("iv", ["month_iv"], "同月隐波与历史波动的比较不构成交易信号")
+            h = facts(scope, cards).get("hf_rv")
+            if h and "month_iv" in fields and {"atm_iv", "rv_term"} <= fields["month_iv"][1].keys():
+                ref, v = fields["month_iv"]
+                total = cards[h["ref"]]["values"]["value"]
+
+                def side(base):
+                    return "高于" if v["atm_iv"] > base else "低于" if v["atm_iv"] < base else "等于"
+
+                duties["iv"] = dict(
+                    refs=[ref, h["ref"]],
+                    observation=(
+                        f"收盘隐波{side(v['rv_term'])}同窗日频收盘波动，{side(total)}同窗分钟总波动"
+                    ),
+                )
+        else:
+            use("macro", ["gold_fit"], "错时回归不证明因果")
+    return duties
+
+
+def _check_gold(op, scope, cards, role):
+    reasons = _norm(op["reason"])
+    refs = set(op["supports"])
+    for duty in _gold_duties(scope, cards, role).values():
+        if not set(duty["refs"]) <= refs or _norm(duty["observation"]) not in reasons:
+            _bad("gold required observation")
+    anchor = scope["symbols"][0]
+    for raw in (op["reason"], op["falsifier"]):
+        text = re.sub(r"(?<=\d),(?=\d{3}(?!\d))", "", _norm(raw))
+        if re.search(
+            r"ICSG|精炼铜|沪铜|CU\d{4}|(?:元|人民币)/吨|每手\d+(?:千克|吨)|(?:仓单|周库存)[^。;,]{0,18}(?<!千克)吨",
+            text,
+        ):
+            _bad("gold product or unit")
+        if re.search(r"每手(?!1000克)\d+克|(?<!\d)(?!1000克)\d+(?:吨|克)/手", text):
+            _bad("gold lot")
+        # Numeric observations belong to the deterministic tables. Remove only the
+        # matching, required facts, not arbitrary text adjacent to those facts.
+        if re.search(r"(?<!非)主力|主连", text):
+            _bad("gold delivery not dominant")
+        if re.search(
+            r"(?:收盘|结算)(?:隐波|IV|隐含波动率).{0,8}(?:高于|低于|等于).{0,8}(?:分钟总|高频总)", text
+        ):
+            hf = facts(scope, cards).get("hf_rv")
+            iv = [
+                (k, c["values"])
+                for k, c in cards.items()
+                if c["field"] == "month_iv" and c["scope"] == anchor
+            ]
+            if not hf or len(iv) != 1 or not {iv[0][0], hf["ref"]} <= refs:
+                _bad("gold frequency support")
+            for m in re.finditer(
+                r"(收盘|结算)(?:隐波|IV|隐含波动率)(?:均|显著|仍|略)?(高于|低于|等于)(?:同窗|同期|历史|当月)*(?:分钟总|高频总)",
+                text,
+            ):
+                v = iv[0][1].get("atm_iv" if m[1] == "收盘" else "settle_iv")
+                base = cards[hf["ref"]]["values"]["value"]
+                if not _finite(v) or (v > base) - (v < base) != {"高于": 1, "低于": -1, "等于": 0}[m[2]]:
+                    _bad("gold frequency direction")
+        free = text
+        for duty in assignment(scope, cards, role).values():
+            free = free.replace(_norm(duty["observation"]), "")
+        if re.search(
+            r"\d+(?:\.\d+)?(?:%|元|手|克|吨|点|组)|(?:R2|拟合度|解释度|净额|损益|持金量)(?:仅|约|达|为|:|=|为负|为正)*[+-]?\d",
+            free,
+        ):
+            _bad("gold extra amount")
+        for clause in re.split(r"[。;,!?]", text):
+            # A new contrast starts a new proposition, even within the same clause.
+            for phrase in re.split("但|然而|却|而且", clause):
+                if re.search(
+                    "不(?:能|是|代表|意味着|构成|等于|支持|可|保证|证明|足以|应|足|说明|具备|视为|表明)|并非|无法|未必|未证实|没有证据|难以|缺乏|非可成交",
+                    phrase,
+                ):
+                    continue
+                if re.search(
+                    r"(?:残差|未解释|剩余方差|VIX|GLD|COT).{0,15}(?:即|就是|属于|即为|代表|证明|说明|确认|等于|均为|来自|源于|=|反映|归因于|是|对应)避险|避险需求.{0,6}(?:解释了|贡献了|占比|占\d)|(?:回归|拟合|R2).{0,8}(?:证实|证明).{0,6}(?:因果|驱动)|(?:跨式|标记|历史|报价|回放|机会|盘口).{0,14}(?:可成交|可执行|无风险套利|保证获利)|(?:LBMA|COMEX|伦敦定盘|汇率).{0,18}(?:同步价差|同步成交|可交易基差)",
+                    phrase,
+                ):
+                    _bad("gold inference")
+                if _COND.search(phrase):
+                    continue
+                if re.search(
+                    r"(?:月内|全月|本周|持续|连续多日).{0,6}仓单.{0,6}(?:不变|持平|上升|下降)|"
+                    r"(?:未校正|未调整|原始)(?:的?R2|拟合度|解释度|已|为|也|是){0,5}负|"
+                    r"(?:近端|短期|短窗)涨幅(?:高于|低于)(?:远端|长期|长窗)",
+                    phrase,
+                ):
+                    _bad("gold unjustified window")
+                if re.search(
+                    r"(?:GLD|持金|非商业|净多|净仓|COT).{0,14}(?:偏高|高位|拥挤|偏低|低位|持续流入|持续流出)|(?:COMEX|LBMA|伦敦金).{0,12}(?:高于|低于|较|相比|超过).{0,8}(?:沪金|上金所|境内金价)|(?:仓单|库存).{0,9}(?:说明|表明|证明|等于)(?:总)?库存|(?:库存|周库存)(?:无变化|持平|不变)|(?:持仓|成交|量仓|量能|成交量|仓位)(?:量|均|仍|依然|较为|持续|保持|相对|基本)*(?:平稳|稳定|放大|萎缩|走高|走低|回落|增加|减少)",
+                    phrase,
+                ):
+                    _bad("gold unsupported comparison")
+                if re.search(
+                    r"(?:沪金|期货|期价|本月|近月|合约)(?:价格|收盘价?|当日|收于|位于|较|处于)*(?:低于|高于|在)?现货(?:之下|之上)?|现货(?:价格|收盘价?|当日|收于|位于|较|处于)*(?:低于|高于)期货",
+                    phrase,
+                ):
+                    basis = [
+                        c["values"]["legs.anchor.spot_minus_futures"]
+                        for c in cards.values()
+                        if c["field"] == "basis" and c["scope"] == anchor
+                    ]
+                    sign = (
+                        1
+                        if re.search("低于现货|现货之下|现货高于期货", phrase)
+                        else -1
+                        if re.search("高于现货|现货之上|现货低于期货", phrase)
+                        else 0
+                    )
+                    if sign and (len(basis) != 1 or sign * basis[0] <= 0):
+                        _bad("gold basis direction")
+            if _COND.search(clause):
+                continue
+            for m in re.finditer(r"(?:同日|错时)(?:配对|回归)?R2(?:约|为|:|=)?(\d+(?:\.\d+)?)%", clause):
+                name = "same_r2" if m[0].startswith("同日") else "prior_r2"
+                if not any(
+                    cards[k]["field"] == "gold_fit" and _pct(cards[k]["values"][name]) == m[1] for k in refs
+                ):
+                    _bad("gold fit value")
+            match = re.search(
+                r"仓单(?:期末)?(?:余额|总量|量)?(?:为|:|共)?(\d+(?:\.\d+)?)(千克|公斤|克|手|张)", clause
+            )
+            if match and (
+                match[2] not in ("千克", "公斤")
+                or not any(
+                    cards[k]["field"] == "warrants" and float(match[1]) == cards[k]["values"]["volume"]
+                    for k in refs
+                )
+            ):
+                _bad("gold receipt")
+        for sentence in re.split("[。;!?]", text):
+            if _COND.search(sentence) or re.search("无法|未必|不代表|不等于|并非|不能", sentence):
+                continue
+            if not re.search("跨式|买方|卖方", sentence):
+                continue
+            side = "buyer_net"
+            codes = re.findall(r"AU\d{4}", sentence)
+            code = (codes[0] + ".SHF") if codes else anchor
+            for m in re.finditer(
+                r"(收盘|结算)(?:路径|口径|标记|价|下|为|净|跨式|买方|卖方|均|都|端|后|录得|出现|仍)*(盈利|亏损|持平)",
+                sentence,
+            ):
+                prefix = sentence[: m.end()]
+                side = "seller_net" if prefix.rfind("卖方") > prefix.rfind("买方") else "buyer_net"
+                name = "straddle_" + ("close" if m[1] == "收盘" else "settle")
+                if not any(
+                    cards[k]["field"] == name
+                    and cards[k]["scope"] == code
+                    and (cards[k]["values"][side] > 0) - (cards[k]["values"][side] < 0)
+                    == {"盈利": 1, "亏损": -1, "持平": 0}[m[2]]
+                    for k in refs
+                ):
+                    _bad("gold pnl sign")
+
+
 def assignment(scope, cards, role):
     f = facts(scope, cards)
-    a = {}
+    a = _gold_duties(scope, cards, role) if scope["symbols"][0].startswith("AU") else {}
     if role == MARKET and "curve" in f:
         c = f["curve"]
         a["curve"] = {"refs": c["refs"], "observation": "收盘曲线为" + c["shape"]}
@@ -193,14 +424,14 @@ def _kind(word):
 
 def _implied(sentence):
     pair = re.search(
-        r"(CU\d{4}|近月|远月)(?:期货|合约)?(?:收盘价?|价格)?(升过|高于|超过|升破|大于|低于|小于|跌破|跌至|下穿|>|<)(?:锚点)?(CU\d{4}|近月|远月)",
+        r"((?:CU|AU)\d{4}|近月|远月)(?:期货|合约)?(?:收盘价?|价格)?(升过|高于|超过|升破|大于|低于|小于|跌破|跌至|下穿|>|<)(?:锚点)?((?:CU|AU)\d{4}|近月|远月)",
         sentence,
     )
     if not pair:
         return None
-    if pair[1] == pair[3] or pair[1].startswith("CU") != pair[3].startswith("CU"):
+    if pair[1] == pair[3] or pair[1].startswith(("CU", "AU")) != pair[3].startswith(("CU", "AU")):
         return None
-    near = pair[1] == "近月" if not pair[1].startswith("CU") else pair[1] < pair[3]
+    near = pair[1] == "近月" if not pair[1].startswith(("CU", "AU")) else pair[1] < pair[3]
     higher = pair[2] in ("升过", "高于", "超过", "升破", "大于", ">")
     return "Backwardation" if higher == near else "Contango"
 
@@ -301,7 +532,7 @@ def _cross_month_claims(text, cards, refs):
         ):
             _bad("hf support")
         claim = re.search(
-            r"(CU\d{4}(?:[/、](?:CU)?\d{4})+)(?:的)?收盘(?:与|和|及|、)结算(?:口径)?IV均(高|低)于(?:同窗|历史)*RV",
+            r"((?:CU|AU)\d{4}(?:[/、](?:CU|AU)?\d{4})+)(?:的)?收盘(?:与|和|及|、)结算(?:口径)?IV均(高|低)于(?:同窗|历史)*RV",
             part,
         )
         if not claim:
@@ -311,7 +542,7 @@ def _cross_month_claims(text, cards, refs):
                 (k, c["values"])
                 for k, c in cards.items()
                 if c["field"] == "month_iv"
-                and c["scope"] == "CU" + month + ".SHF"
+                and c["scope"] == claim[1][:2] + month + ".SHF"
                 and c["use"] == "observation"
             ]
             if len(rows) != 1 or rows[0][0] not in refs:
@@ -325,11 +556,14 @@ def _cross_month_claims(text, cards, refs):
 
 
 def _check_hf(text, h):
-    pattern = r"CU(\d{4})(?:\.SHF)?(\d+)(?:个交易)?日(\d+)分钟总RV(?:为|约|:)?(\d+(?:\.\d+)?)%[、,;]?连续RV(?:为|约|:)?(\d+(?:\.\d+)?)%"
+    pattern = (
+        re.escape(h["symbol"][:2])
+        + r"(\d{4})(?:\.SHF)?(\d+)(?:个交易)?日(\d+)分钟总RV(?:为|约|:)?(\d+(?:\.\d+)?)%[、,;]?连续RV(?:为|约|:)?(\d+(?:\.\d+)?)%"
+    )
     hit = re.search(pattern, text)
     if (
         not hit
-        or "CU" + hit[1] + ".SHF" != h["symbol"]
+        or hit[1] != h["symbol"][2:6]
         or int(hit[2]) != h["observations"]
         or int(hit[3]) != h["minutes"]
         or Decimal(hit[4]) != Decimal(h["total_pct"])
@@ -366,7 +600,7 @@ def _boundaries(text, curve):
                     continue
                 if re.match(r"[^,;。]{0,9}(?:失效|推翻|不成立|证伪)", sentence[hit.end() :]):
                     continue
-                legs = set(re.findall(r"CU\d{4}", before))
+                legs = set(re.findall(r"(?:CU|AU)\d{4}", before))
                 if not (len(legs) >= 2 or re.search("近月.*远月|月差", before)):
                     continue
                 if re.search("全部相邻|所有相邻|各相邻", before):
@@ -423,6 +657,8 @@ def _check_dates_and_sides(text, cards):
 
 
 def validate_quality(op, scope, cards, role):
+    if scope["symbols"][0].startswith("AU"):
+        _check_gold(op, scope, cards, role)
     f = facts(scope, cards)
     refs = set(op["supports"])
     reason = _norm(op["reason"])

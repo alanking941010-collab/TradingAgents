@@ -178,7 +178,10 @@ def section(p, private):
         )
         if p.get("product") == "CU":
             check(not spot or spot["unit"] == "CNY/t")
-        unit = spot.get("unit", "")
+        if p.get("product") == "AU":
+            check(not spot or spot["unit"] == "CNY/g")
+            check(not w or w["unit"] == "千克")
+        unit = spot.get("unit", "CNY/g" if p.get("product") == "AU" else "")
         unit = {"CNY/t": "元 / 吨", "CNY/kg": "元 / 千克", "CNY/g": "元 / 克"}.get(unit, unit)
         add("期货收盘", fmt(f["close"], 2), f["ts_code"] + "  " + unit)
         add("现货报价", fmt(spot.get("value"), 2), unit or "缺少同日现货")
@@ -213,6 +216,13 @@ def section(p, private):
         if bal and bal.get("unit") == "kt_cu":
             add("全球精炼铜平衡", fmt(bal.get("refined_balance"), 1), bal["period"] + "，千吨，未季调")
         note = "现货与期货的报价时间可能不同。仓单和周库存存在交叠，不能相加。月度供需数据有发布时滞，负值表示短缺。"
+        if p.get("product") == "AU":
+            from .gold_report import FACTORS, FIT_NOTE, fit_rows, observations
+
+            title = "沪金价格与宏观因子"
+            note = FIT_NOTE
+            rows.extend(observations(source, FACTORS))
+            rows.extend(fit_rows(source("gold_fit")))
     elif mods == ["commodity", "options"]:
         title = "平值隐含波动率"
         label = "期权"
@@ -452,7 +462,7 @@ def generate(
     if any(x is not None for x in review_args) or any(i.startswith("review:") for i in items):
         check(
             len(items) == 1
-            and re.fullmatch(r"review:CU[0-9]{4}", items[0])
+            and re.fullmatch(r"review:(?:CU|AU)[0-9]{2}(?:0[1-9]|1[0-2])", items[0])
             and all(review_args)
             and account is None
             and iv_archive is None
@@ -484,7 +494,10 @@ def generate(
                 check(iv_archive, "dedicated IV archive required")
                 opts = dict(iv_mode="review", iv_basis="both", iv_archive=iv_archive)
             if kind == "commodity":
-                check(code.upper() == "CU", "first physical report supports CU")
+                check(
+                    re.fullmatch(r"CU|AU(?:[0-9]{2}(?:0[1-9]|1[0-2]))?", code.upper()),
+                    "unsupported physical report",
+                )
             p = research(
                 {"equity": "财报与估值", "etf": "基金折溢价", "commodity": "供需与基差", "iv": "IV"}[kind],
                 as_of,

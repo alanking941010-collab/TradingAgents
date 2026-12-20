@@ -8,6 +8,7 @@ from statistics import mean, stdev
 
 from .iv_history import value
 from .iv_verification import calendar, positive, term
+from .metal_specs import PROFILES, profile
 from .panel_ledger import ledger, require
 from .store import _connect, _stamp
 
@@ -109,13 +110,14 @@ def high_frequency(db, sym, dates, n, minutes, cut):
 
 
 def chain(db, sym, day, anchor, cut):
+    spec = profile(sym)
     rows = [
         dict(r)
         for r in db.execute(
             """select o.trade_date day,o.ts_code code,c.underlying_symbol symbol,c.call_put side,c.exercise_price k,
     c.maturity_date expiry,c.per_unit mult,o.vol,o.close,o.settle,o.updated_at_cst q_at,c.updated_at_cst c_at,c.maturity_repaired_at_cst repair
-    from v_cst_option_daily o join v_cst_option_contracts c using(ts_code) where o.trade_date=? and c.exchange='SHFE' and c.metal='CU' and c.underlying_symbol=? and o.vol>0 limit 2001""",
-            (day, sym),
+    from v_cst_option_daily o join v_cst_option_contracts c using(ts_code) where o.trade_date=? and c.exchange='SHFE' and c.metal=? and c.underlying_symbol=? and o.vol>0 limit 2001""",
+            (day, sym[:2], sym),
         )
     ]
     require(0 < len(rows) < 2001)
@@ -123,7 +125,7 @@ def chain(db, sym, day, anchor, cut):
     times = [anchor["known_at"]]
     quotes = []
     for row in rows:
-        require(row["expiry"] == expiry and row["mult"] == 5)
+        require(row["expiry"] == expiry and row["mult"] == spec.multiplier)
         for key in ("q_at", "c_at", "repair"):
             if key == "repair" and row[key] is None:
                 continue
@@ -164,8 +166,8 @@ def marks(db, sym, first, last):
         for r in db.execute(
             """select o.trade_date day,o.ts_code code,c.underlying_symbol symbol,c.call_put side,c.exercise_price k,
     c.maturity_date expiry,c.per_unit mult,o.vol,o.close,o.settle,o.updated_at_cst q_at,c.updated_at_cst c_at,c.maturity_repaired_at_cst repair
-    from v_cst_option_daily o join v_cst_option_contracts c using(ts_code) where o.trade_date between ? and ? and c.exchange='SHFE' and c.metal='CU' and c.underlying_symbol=? limit 12001""",
-            (first, last, sym),
+    from v_cst_option_daily o join v_cst_option_contracts c using(ts_code) where o.trade_date between ? and ? and c.exchange='SHFE' and c.metal=? and c.underlying_symbol=? limit 12001""",
+            (first, last, sym[:2], sym),
         )
     ]
 
@@ -180,6 +182,8 @@ def enrich(r, data, limits, add):
     code = anchor.get("ts_code")
     vol = data.get("volatility") or {}
     if not code or anchor.get("trade_date") != day or not vol.get("legs_verified") or "rv_term" not in vol:
+        if r.get("product") == "AU":
+            limits.append("GOLD_PANEL_ANCHOR_UNAVAILABLE")
         return
 
     def emit(field, scope, values, source, at):
@@ -205,8 +209,11 @@ def enrich(r, data, limits, add):
                 rv["source"],
                 rv["known_at"],
             )
-    if r.get("product") != "CU" or r.get("iv_mode") != "review" or r.get("contract") != code:
+    product = r.get("product")
+    if product not in PROFILES or r.get("iv_mode") != "review" or r.get("contract") != code:
         return
+    if not re.fullmatch(product + r"\d{2}(?:0[1-9]|1[0-2])\.SHF", code):
+        raise ValueError("wrong panel product")
     curve = data.get("futures_curve", {})
     months = [
         b
@@ -228,7 +235,7 @@ def enrich(r, data, limits, add):
                 len(dates) >= 6 and dates[0][0] == day and all(x[1] == y[0] for x, y in zip(dates, dates[1:]))
             )
             dates = [t[0] for t in dates]
-            if "warrants" not in data or "NO_VERIFIED_SAME_DAY_WARRANTS" in limits:
+            if product == "CU" and ("warrants" not in data or "NO_VERIFIED_SAME_DAY_WARRANTS" in limits):
                 try:
                     vals, at = warrants(tu, dates[:2], cut)
                     emit("warrants", code, vals, "v_fut_wsr_dedup", at)
@@ -239,7 +246,7 @@ def enrich(r, data, limits, add):
             for i, b in enumerate(months):
                 target = b["ts_code"]
                 sym = target.split(".")[0]
-                require(re.fullmatch(r"CU\d{4}\.SHF", target))
+                require(re.fullmatch(product + r"\d{2}(?:0[1-9]|1[0-2])\.SHF", target))
                 emit(
                     "curve",
                     target,
@@ -296,6 +303,22 @@ def enrich(r, data, limits, add):
                         spread_term_vp=100 * (close["iv"] - rv["value"]),
                         expiry=int(expiry),
                     )
+                    if product == "AU":
+                        vals.update(
+                            close_legs=len(close["legs"]),
+                            close_volume=close["volume"],
+                            forward_close=bars[0]["close"],
+                        )
+                        if settle["valid"]:
+                            vals.update(
+                                settle_legs=len(settle["legs"]),
+                                settle_volume=settle["volume"],
+                                forward_settle=bars[0]["settle"],
+                            )
+                        else:
+                            limits.extend(
+                                "SETTLE_IV_UNAVAILABLE:" + sym + ":" + err for err in settle["errors"]
+                            )
                     if settle["valid"]:
                         vals.update(
                             settle_iv=settle["iv"], settle_spread_vp=100 * (settle["iv"] - rv["value"])

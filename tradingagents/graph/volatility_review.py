@@ -33,6 +33,9 @@ def verified(packet):
             continue
         v = c["values"]
         name = c["scope"]
+        if scope["symbols"][0].startswith("AU") and not scope.get("relation"):
+            _check(bool(re.fullmatch(r"AU\d{4}\.SHF", name)), "gold contract mismatch")
+            _check(c.get("use") == "observation", "gold observation required")
         n = v.get("term_trading_days")
         if "rv_term" not in v:
             continue

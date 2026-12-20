@@ -46,9 +46,14 @@ def verify_record(item):
     )
     check(
         item["task_id"] == rec["task_id"] == p["task_id"]
-        and item["modules"] == scope["modules"] == ["commodity", "options"]
+        and item["modules"] == scope["modules"]
+        and (
+            scope["modules"] == ["commodity", "options"]
+            or (item["symbol"].startswith("AU") and scope["modules"] == ["commodity"])
+        )
+        and not scope.get("relation")
         and scope["symbols"] == [item["symbol"]]
-        and re.fullmatch(r"CU\d{4}\.SHF", item["symbol"])
+        and re.fullmatch(r"(?:CU|AU)\d{2}(?:0[1-9]|1[0-2])\.SHF", item["symbol"])
         and scope["day"] == item["trade_date"]
         and scope["as_of"] == item["as_of"]
         and scope["mode"] == "retrospective",
@@ -82,6 +87,8 @@ def verify_record(item):
     replay = eg.decide(p, turns)
 
     def normalize(d):
+        if "verified_volatility" not in d:
+            return d
         facts = [dict(x, refs=sorted(x["refs"])) for x in d["verified_volatility"]]
         return dict(d, verified_volatility=sorted(facts, key=lambda x: (x["symbol"], x["iv_basis"])))
 
@@ -137,6 +144,10 @@ def volatility_rows(p, d):
 
 def sections_for(item):
     p, d, op = verify_record(item)
+    if item["symbol"].startswith("AU"):
+        from .gold_report import sections
+
+        return sections(item, p, d, op)
     cards = p["cards"]
     symbol = item["symbol"]
     key = item["review_ref"]
