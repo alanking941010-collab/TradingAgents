@@ -2,7 +2,17 @@
 
 WSL 运行回归前在仓库根目录执行 `export PATH="$PWD/.venv/bin:$PATH"`，让测试启动的 `python` 子进程与 `.venv/bin/python` 一致。该设置仅限本次 shell，不改宿主配置。
 
-这是 Python 增强版的显式审查入口。只在本机生成证据预览时无需模型；明确添加 `--live` 后，才把筛选过的公开指标、研究范围和前序发言发给共享模型。普通 `research_local.py` 和原有 `propagate()` 调用不自动启动这项审查。私人持仓、账户、笔记及检查点不能传入模型审查。程序返回研究判断，不会下单。
+## 调用边界（优先于旧示例）
+
+无开关：只在本机预览，输出旧版完整证据包。指定 CU、AU、AG、AL 月份且路由为商品与期权联合研究时，`--live` 是固定八项事实加一次主模型解释，不做备用模型切换。手动同时给出 `--live --panel` 才会运行原图；非联合问题没有单模型模板，需显式选择完整评审，不会从单模型路径自动转入多角色。以下出现角色、REVIEWED 和报告重放均指完整评审。`--panel` 不得单用。原有内部图 API 及单独启动的对照实验不经过这个 CLI。
+
+仅向解释模型发送标准公开问题及按范围筛出的锁定事实。用户原话只用于本机路由和任务绑定，超出固定问卷的开放问题不会由此模式回答。数字、单位和证据引文不能由模型改写。程序区分同一数据矛盾（冲突项留空、不调用模型）、不同口径异号（提示，至多一次解释）和证据缺失（不跨月填充）；均不自动升级。原有限制、否决和缺同步成交证据继续生效。仅手动完整评审会发送分配给角色的公开卡片与前序发言。
+
+普通 `research_local.py` 和原有 `propagate()` 调用不自动启动这项审查。私人持仓、账户、笔记及检查点不能传入模型审查。程序返回研究判断，不会下单。
+
+### 指定月联合研究：三个独立校验项
+
+`--live` 使用 `structured.1`。同一次调用提交独立的 `market`（价格、波动证据键和经济传导）、`rival`（不同的证据键和竞争解释）、`test`（观察键、时间窗、推翻条件）及独立观点栏。程序核对证据可见性、字段归属、同窗、复述、近似重复和反证方向，再组装引用及文字，不把不可观测机制说成已证实因果。`checks` 给出分项状态；一项未过则不发布整份解释，仍保留事实及本地失败记录，退出 2。`locked.v2` 与旧 `locked.v1` 分版本回放，均不是十二角色评审；校验归档请用原包与 `locked_review.verify`。对照入口 `locked_benchmark.py` 继续使用 `wording.2`，仅历史留出脚本在显式授权时成对运行。
 
 ## 如何使用
 
@@ -14,12 +24,12 @@ LAB=/mnt/e/curious_twinkle/research/TradingAgents/phase8f/result
 .venv/bin/python -B scripts/review_evidence.py '铜供需' --trade-date 20261216 --as-of 2026-12-18T10:13:00+08:00 --archive "$ARCH"
 ```
 
-要启动多智能体审查，在确认预览的证据范围后追加 `--live`。要按需接入已有 AlphaLab 实验，增加 `--alpha-evidence "$LAB"`。默认严格检查原始数据版本，错误标的、复盘前截止点、原始数据被覆盖、指标或预测不符均拒绝。当前 AlphaLab 适配的是 8F 已定义的单股、固定期限实验，不会自行发起新训练。
+要启动多智能体审查，在确认预览的证据范围后追加 `--live --panel`。要按需接入已有 AlphaLab 实验，增加 `--alpha-evidence "$LAB"`。默认严格检查原始数据版本，错误标的、复盘前截止点、原始数据被覆盖、指标或预测不符均拒绝。当前 AlphaLab 适配的是 8F 已定义的单股、固定期限实验，不会自行发起新训练。
 
 以下是历史反证复现实例。使用预先核对过的归档摘要，不要在发现版本冲突后给任意新文件重新计算摘要来放行。只有被否决的历史实验可走这条路径。若原始行情版本已更新，本机仍可从保存的实验文件复算历史否决；当期市场数据仍按研究截止点读取。
 
 ```bash
-.venv/bin/python -B scripts/review_evidence.py 600183.SH --trade-date 20261216 --as-of 2026-12-18T10:13:00+08:00 --archive "$ARCH" --alpha-evidence "$LAB" --archive-pin 833e2a721291ea12f85044909778e289341f1f65a6596576cbc982340355a9d3 --task accepted-public-study --live
+.venv/bin/python -B scripts/review_evidence.py 600183.SH --trade-date 20261216 --as-of 2026-12-18T10:13:00+08:00 --archive "$ARCH" --alpha-evidence "$LAB" --archive-pin 833e2a721291ea12f85044909778e289341f1f65a6596576cbc982340355a9d3 --task accepted-public-study --live --panel
 ```
 
 Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alpha_evidence=实验目录, archive_pin=可选摘要, experience_dir=可选历史目录)`。返回状态里的 `evidence_review` 记录完整过程，交易信号返回 `None`。`--experience-dir` 用于显式读取既有经验。给相同标的换 `--task` 并把资料截止点设在既有复核之后，查询“生益科技 AlphaLab 预测”才能检验反证复用；普通估值问题不沿用该预测否决。
@@ -98,3 +108,18 @@ Python 接口为 `TradingAgentsGraph.propagate(..., evidence_archive=目录, alp
 以实际期权成交量选月。例：`--symbol AL2701 --trade-date 20261218 --as-of 2026-12-19T07:15:31+08:00 --iv-mode review`，商品问题“沪铝 AL2701 电力成本、氧化铝、冶炼利润、社会库存与下游需求”，联合问题“沪铝 AL2701 期权同月 IV 与 RV、跨式开仓即 Delta 对冲和每日收盘再平衡”。使用独立 `--task`、`--archive`，先预览再按需 `--live`。在明确 AL 交割月的成本问题中，未带月份的中文“氧化铝”作为同月 AO 成本代理，不能替换成原料主力或把 AO 当采购价。显式 AO 交易标的、跨品种对冲与私人账户仍走原隔离规则。
 
 社库为全国电解铝库存，比较最近两个可见观察，不称日变动。周库存和仓单按各自日期列示，不相加、不相抵。出口量只反映部分外需，制造业 PMI 不代表终端订单。产量估计按期末日期检查时滞。缺电价、阳极及其他成本不报实测利润。
+
+## 分项解释与概率研究
+
+指定月联合题默认预览。`--live` 使用 structured.2，第三方套保假设只能在明确主体的局部短句内描述操作，交易指令、混合句、真实成交承诺仍拒绝。`scripts/holdout_review.py` 保留 structured.1；旧档不得覆盖。`--live --probability` 只做单次三分类研究，不自动进入前向台账、不能与 `--panel` 合用；不传私有问题文本。各项低/中/高整数百分比合计 100，弃权为全零且列依据与缺口；沉淀原文、支持和反对引用、置信分组、失效项，不把证据编号存在当作因果正确。
+
+正式登记另用 `scripts/forward_review.py`，以本机时间、公开固定月原始收盘链和可见时间生成新批次，不接受历史包或回填日期。每次新建仓库外目录；不要重新发起已登记批次。以下 `ROOT`、`DESIGN`、`SEAL` 分别为外部目录、首步摘要和锁定预测摘要，需保存原值：
+
+```bash
+python -B scripts/forward_review.py freeze --root "$ROOT"
+python -B scripts/forward_review.py register --root "$ROOT" --pin "$DESIGN" --live
+python -B scripts/forward_review.py verify --root "$ROOT" --pin "$SEAL"
+python -B scripts/forward_review.py score --root "$ROOT" --pin "$SEAL"
+```
+
+只有 register 调主模型，各品种最多一次，失败无切换。以 `started.json` 防止中途故障后无意重调；切勿删除或改签。仅当所有终点均到期才落结果，未到期显示 PENDING，返回 2。到期无可用报价不换月、不延长窗口，缺腿单列。封存依赖代码摘要，复核应使用同版本。评分定义见 `research_validation.md`。

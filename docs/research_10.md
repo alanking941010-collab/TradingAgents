@@ -17,12 +17,16 @@ python -B -X utf8 scripts/research_report.py --item portfolio --account "$ACCOUN
 
 输出目录选在仓库外。`report.docx` 与 `report.md` 同源。用报告编号、任务编号及输入版本对照 `report.json` 和 `inputs.json`；`manifest.json` 给出文件摘要。可调用 `tradingagents.local_research.reporting.verify(directory)` 校验文件并从输入重算指标；本地摘要用于发现意外改动，不是数字签名。样本为本地数据复盘，不代表经过第九项实时多角色评审。验证命令：`.venv/bin/python -B -m pytest -q -p no:cacheprovider tests/test_research_report.py`。
 
+## 两种归档不可互换
+
+`review_evidence.py --live`（指定月联合研究）单次解释输出 `locked/<reference>.json`。核对 `status`、`locked.facts`、`alerts`、`opinion` 与 `attempts`；`FACTS_ONLY`（退出码 2）只有程序事实，不得将失败草稿当作结论。只有 `--live --panel` 的 `decision` 记录且状态为 `REVIEWED` 可用于下面的 `review:` Word 入口。单模型记录须使用 `locked_review.verify(root, reference, packet)` 重放，不能更名混入报告。
+
 ## 沪铜公开评审 → 研究报告
 
 WSL 直接读 Windows 的 WAL 文件可能遇到间歇 I/O 故障。对已批准的公开商品＋期权单标的研究，在 WSL 进程设置 `TRADINGAGENTS_NATIVE_REVIEW_PYTHON` 为受信任 Windows Python 的 WSL 绝对路径。由该解释器在 Windows 原生只读查询，WSL 验证任务和证据指纹；不与数据库路径覆盖、外部实验或经验包混用。普通入口不变。读库故障与同日收盘缺失分别报错，不以旧行情替代。用同时安装项目依赖和 python-docx 的 Python：
 
 ```bash
-python scripts/review_evidence.py "$QUESTION" --symbol CU2701 --trade-date "$DAY" --as-of "$CUT" --iv-mode review --task "$TASK" --archive "$ROOT" --live
+python scripts/review_evidence.py "$QUESTION" --symbol CU2701 --trade-date "$DAY" --as-of "$CUT" --iv-mode review --task "$TASK" --archive "$ROOT" --live --panel
 python scripts/research_report.py --item review:CU2701 --trade-date "$DAY" --as-of "$CUT" --review-root "$ROOT" --review-ref "$REF" --review-question "$QUESTION" --review-task "$TASK" --out "$OUTPUT"
 ```
 
@@ -36,7 +40,7 @@ python scripts/research_report.py --item review:CU2701 --trade-date "$DAY" --as-
 DAY=20261218
 CUT=2026-12-19T07:15:31+08:00
 .venv/bin/python -B scripts/review_evidence.py "$QUESTION" --symbol AU2701 --trade-date "$DAY" --as-of "$CUT" --iv-mode review --task "$TASK" --archive "$ROOT"
-# 确认公开卡片后，上一条显式追加 --live；仅取 REVIEWED 返回的 reference 作为 REF。
+# 确认公开卡片后，上一条显式追加 --live --panel；仅取 REVIEWED 返回的 reference 作为 REF。
 .venv/bin/python -B scripts/research_report.py --item review:AU2701 --trade-date "$DAY" --as-of "$CUT" --review-root "$ROOT" --review-ref "$REF" --review-question "$QUESTION" --review-task "$TASK" --out "$OUTPUT"
 ```
 
