@@ -10,7 +10,7 @@ from tradingagents.local_research import evidence, feedback
 
 
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     p.add_argument("question")
     p.add_argument("--as-of", required=True)
     p.add_argument("--iv-mode", choices=("auto", "strict", "review"), default="auto")
@@ -21,13 +21,35 @@ def main():
     p.add_argument("--alpha-evidence", type=Path)
     p.add_argument("--archive-pin")
     p.add_argument("--experience-dir", type=Path)
-    p.add_argument("--live", action="store_true", help="send only public evidence cards to the shared models")
+    p.add_argument(
+        "--live",
+        action="store_true",
+        help="one structured interpretation of public facts; original panel only with --panel",
+    )
+    p.add_argument(
+        "--panel",
+        action="store_true",
+        help="explicitly request the original multi-role assessment with --live",
+    )
+    p.add_argument(
+        "--probability", action="store_true", help="three-session research only; not a sealed forecast"
+    )
     a = p.parse_args()
-    evidence.public_request(
+    if a.probability and (not a.live or a.panel):
+        p.error("--probability requires --live without --panel")
+    if a.panel and not a.live:
+        p.error("--panel requires --live")
+    req = evidence.public_request(
         a.question, a.as_of, symbol=a.symbol, trade_date=a.trade_date, task=a.task, iv_mode=a.iv_mode
     )
     root = feedback.folder(a.archive)
-    if not a.live:
+    if not a.live or not a.panel:
+        from tradingagents.local_research import locked_review as locked
+
+        if a.live and not locked.eligible(req):
+            p.error(
+                "single reading requires CU/AU/AG/AL dated joint evidence; manual panel requires --live --panel"
+            )
         out = evidence.prepare(
             a.question,
             a.as_of,
@@ -39,6 +61,18 @@ def main():
             experience=a.experience_dir,
             iv_mode=a.iv_mode,
         )
+        if a.live:
+            locked.bind(req, out)
+            from tradingagents.local_research import structured_reading
+
+            if a.probability:
+                from tradingagents.local_research import probability_review
+
+                result = probability_review.research(out, root)
+            else:
+                result = structured_reading.review(out, root, version=structured_reading.ACTORS)
+            print(json.dumps(result, ensure_ascii=False, allow_nan=False))
+            return 0 if result["status"] == "EXPLAINED" else 2
         print(json.dumps(out, ensure_ascii=False, allow_nan=False))
         return 0
     from tradingagents.default_config import DEFAULT_CONFIG
